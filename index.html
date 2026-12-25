@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Iconic Tennis — Multiplayer 3D</title>
+<meta name="description" content="Live multiplayer 3D tennis. Create a room, share the code, play a friend on phone or PC.">
+<meta name="theme-color" content="#07182b">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='46' fill='%23d7f651'/><path d='M15 20 Q50 50 15 80 M85 20 Q50 50 85 80' stroke='white' stroke-width='7' fill='none'/></svg>">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="loading"><div class="load-ball"></div><h1>ICONIC TENNIS</h1><p>Preparing the court…</p></div>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div id="scoreboard">
+    <div class="sb-row" id="sb-p1"><span class="dot p1dot"></span><span class="sb-name" id="name-p1">YOU</span><span class="sb-sets" id="sets-p1"></span><span class="sb-games" id="games-p1">0</span><span class="sb-points" id="points-p1">0</span><span class="serve-ball hidden" id="serve-p1">🎾</span></div>
+    <div class="sb-row" id="sb-p2"><span class="dot p2dot"></span><span class="sb-name" id="name-p2">RIVAL</span><span class="sb-sets" id="sets-p2"></span><span class="sb-games" id="games-p2">0</span><span class="sb-points" id="points-p2">0</span><span class="serve-ball hidden" id="serve-p2">🎾</span></div>
+  </div>
+  <div id="rally" class="hidden">RALLY <b id="rally-n">0</b></div>
+  <div id="room-chip" class="hidden">ROOM <b id="room-code-chip"></b></div>
+  <div id="hud-btns">
+    <button id="btn-mute" title="Sound">🔊</button>
+    <button id="btn-pause" title="Pause">⏸</button>
+  </div>
+  <div id="message"></div>
+  <div id="submessage"></div>
+  <div id="charge-wrap" class="hidden"><div id="charge"></div></div>
+  <div id="hint"></div>
+</div>
+
+<!-- Touch controls -->
+<div id="touch" class="hidden">
+  <div id="joy"><div id="joy-knob"></div></div>
+  <button id="btn-swing">SWING</button>
+</div>
+
+<!-- Menu -->
+<div id="menu" class="overlay">
+  <div class="panel">
+    <div class="logo-ball"></div>
+    <h1>ICONIC<br><span>TENNIS</span></h1>
+    <p class="tag">Live 3D multiplayer · phone vs PC · room-code matches</p>
+    <input id="player-name" maxlength="14" placeholder="Your name" autocomplete="off">
+    <button class="big primary" id="btn-solo">🎾 &nbsp;Play vs AI</button>
+    <button class="big" id="btn-create">👥 &nbsp;Create room</button>
+    <div class="join-row">
+      <input id="join-code" maxlength="6" placeholder="ROOM CODE" autocomplete="off">
+      <button class="big join" id="btn-join">Join</button>
+    </div>
+    <div id="menu-status"></div>
+    <div class="menu-foot">
+      <button class="ghost" id="btn-how">How to play</button>
+      <button class="ghost" id="btn-quality">Quality: High</button>
+      <button class="ghost" id="btn-mute2">Sound: On</button>
+    </div>
+  </div>
+</div>
+
+<!-- Lobby -->
+<div id="lobby" class="overlay hidden">
+  <div class="panel">
+    <h2 id="lobby-title">Room created</h2>
+    <p class="tag" id="lobby-sub">Share this code with your opponent</p>
+    <div id="big-code">------</div>
+    <div class="join-row">
+      <button class="big" id="btn-copy">📋 Copy code</button>
+      <button class="big" id="btn-share">↗ Share</button>
+    </div>
+    <p id="lobby-status" class="pulse">Waiting for opponent to join…</p>
+    <button class="ghost" id="btn-lobby-cancel">Cancel</button>
+  </div>
+</div>
+
+<!-- How to -->
+<div id="how" class="overlay hidden">
+  <div class="panel left">
+    <h2>How to play</h2>
+    <h3>🖥 PC</h3>
+    <p><b>WASD / Arrow keys</b> — move &nbsp;·&nbsp; <b>Hold + release Space / J</b> — charge &amp; swing (or click-hold mouse)</p>
+    <p>Aim with <b>A / D</b> while swinging. Serve: press swing to toss, press again at the top of the toss.</p>
+    <h3>📱 Mobile (portrait)</h3>
+    <p><b>Drag left side</b> — move &nbsp;·&nbsp; <b>Swipe right side</b> — swing, swipe direction aims, longer swipe = more power. Or hold/release the SWING button.</p>
+    <p>Serve: tap SWING to toss, tap again to strike.</p>
+    <h3>🎾 Scoring</h3>
+    <p>Real tennis scoring: 15-30-40, deuce &amp; advantage, games to 6 (win by 2), best of 3 sets. Two faults = point lost. Watch the landing ring — get there early, swing as the ball reaches you.</p>
+    <button class="big primary" id="btn-how-close">Got it</button>
+  </div>
+</div>
+
+<!-- Pause / end -->
+<div id="pause" class="overlay hidden">
+  <div class="panel">
+    <h2>Paused</h2>
+    <button class="big primary" id="btn-resume">Resume</button>
+    <button class="big" id="btn-restart">Restart match</button>
+    <button class="big danger" id="btn-quit">Leave match</button>
+  </div>
+</div>
+
+<div id="end" class="overlay hidden">
+  <div class="panel">
+    <div class="trophy">🏆</div>
+    <h2 id="end-title">You win!</h2>
+    <p id="end-score" class="tag"></p>
+    <button class="big primary" id="btn-rematch">Rematch</button>
+    <button class="big" id="btn-end-menu">Main menu</button>
+    <p id="end-status"></p>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script type="module" src="game.js"></script>
+</body>
+</html>

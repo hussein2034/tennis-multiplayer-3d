@@ -44,8 +44,11 @@ tiebreak at 6–6, best of 3 sets, two faults loses the point.
   Procedural Three.js court/players remain as fallback if a GLB fails to load.
 - **Host-authoritative simulation** — ball physics, scoring, out/net/fault detection run on
   the host; state syncs at 20 Hz with guest-side interpolation + local movement prediction.
-- **Transport** — PeerJS WebRTC data channel keyed by room code, with automatic fallback to
-  Supabase Realtime broadcast if P2P is blocked by NAT/firewall. No game server to run.
+- **Transport** — relay-first: Supabase Realtime broadcast keyed by room code starts
+  immediately (works through mobile NAT/CGNAT), PeerJS WebRTC is raced in parallel as a
+  direct/backup path. One shared session state across both transports, acked + retried +
+  deduped shot/serve/rematch intents, heartbeat watchdog with failover and relay
+  auto-reconnect. HUD chip shows Relay / Direct / Reconnecting. No game server to run.
 - **Audio** — fully synthesized WebAudio: racket hit, bounce, net, UI.
 - Vanilla JS, no build step. Static hosting anywhere.
 
@@ -61,8 +64,8 @@ Dev transport overrides: `?peerserver=host:port` (self-hosted PeerServer),
 
 ## Known limits
 
-- WebRTC P2P can fail on very strict NATs — the relay fallback covers most cases,
-  with slightly higher latency.
+- WebRTC P2P has no TURN server, so strict NATs use the relay (slightly higher latency);
+  the relay is the primary path for that reason.
 - Host leaving ends the match (host is the authority).
 - Best of 3 sets is a full match; use Rematch / Leave freely for casual games.
 

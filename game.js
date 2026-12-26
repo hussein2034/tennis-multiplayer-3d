@@ -693,7 +693,7 @@ function startToss(idx){
   const ss=sideSign(idx), p=players[idx];
   G.ball.heldBy=-1; G.ball.live=false;
   G.ball.pos.set(p.pos.x+0.25,1.55,p.pos.z-ss*0.35);
-  G.ball.vel.set(0,5.3,0);
+  G.ball.vel.set(0,5.9,0);
   SFX.toss(); updateServeHint(); sendState(true);
 }
 function strikeServe(idx,aimX,power){
@@ -1034,7 +1034,7 @@ function shotWindowOpen(idx){
 function runQueuedShots(){
   const now=performance.now();
   // my serve (host/solo) + guest serve, struck at top of toss
-  if(G.phase==='toss'&&G.ball.pos.y>2.55&&G.ball.vel.y<1.6){
+  if(G.phase==='toss'&&G.ball.pos.y>2.45&&G.ball.vel.y<2.0){
     if(queuedServe&&G.server===G.myIndex&&G.mode!=='guest'){
       const q=queuedServe; queuedServe=null;
       strikeServe(G.myIndex,q.aimX,q.power); return;
@@ -1223,130 +1223,387 @@ function animatePlayer(p,idx,t,dt){
   p.headG.rotation.y=clamp((G.ball.pos.x-p.pos.x)*0.06,-0.5,0.5);
 }
 
-/* ---------- Networking (PeerJS room codes) ---------- */
+/* ---------- Networking: relay-first, direct P2P backup ----------
+   Root-cause fixes (26 Dec): the old guest join timers only recognised a
+   PeerJS welcome, so a match joined via the Supabase relay was torn down
+   by cleanupPeer() 22s after joining. Now both transports share one
+   joined/session state, the relay starts immediately (PeerJS/NAT is the
+   unreliable path on mobile), critical intents are acked + retried +
+   deduped, and a heartbeat watchdog fails over / reconnects instead of
+   freezing. Host remains authoritative for ball/score. */
 let peer=null, conn=null, roomCode='', netTimer=0, guestInput={x:0,z:0};
-let activeSend=null, matchStarted=false, relayWs=null, relayTimers=[];
-function connSend(o){ if(activeSend){try{activeSend(o);}catch(e){}} else if(conn&&conn.open) conn.send(o); }
+let guestTouch=false, matchStarted=false, joined=false, leaving=false;
+let mySession='', peerSession=null, transport=null;   // 'relay' | 'peer'
+let relayWs=null, relayReady=false, relaySendFn=null, peerSendFn=null;
+let relayTimers=[], joinTimers=[], watchdogTimer=null;
+let lastRecvAt=0, reconnecting=false, relayRetry=0, peerRetryTimer=null;
+let netSeq=0, lastStateSeq=-1, intentSeq=0;
+const pendingAcks=new Map(), seenIntents=new Set();
+const CRITICAL=new Set(['welcome','shot','serve','serveStrike','toss','swing','rematch','leave']);
 const CODE_CHARS='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 function makeCode(){ let c=''; for(let i=0;i<5;i++) c+=CODE_CHARS[(Math.random()*CODE_CHARS.length)|0]; return c; }
+function newSession(){ return Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4); }
 const peerIdFor=code=>'iconic-tennis-'+code.toLowerCase();
 const PEER_OPTS={ debug:0, config:{ iceServers:[
   {urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},
   {urls:'stun:global.stun.twilio.com:3478'} ] } };
-// Dev/test override: ?peerserver=host:port uses a self-hosted PeerServer
 const _ps=new URLSearchParams(location.search).get('peerserver');
 if(_ps){ const [h,pt]=_ps.split(':'); PEER_OPTS.host=h; PEER_OPTS.port=+pt||9000; PEER_OPTS.path='/'; PEER_OPTS.secure=false; PEER_OPTS.config={iceServers:[]}; }
+const SUPA_URL='https://xbtmjzxntwhgdunojifd.supabase.co';
+const SUPA_KEY='sb_publishable_5VhcQ6HaQoI21JOkx8-YtA_7tSa6QL_';
 
-function cleanupPeer(){ try{conn&&conn.close();}catch(e){} try{peer&&peer.destroy();}catch(e){}
-  peer=null; conn=null; activeSend=null; matchStarted=false;
-  relayTimers.forEach(clearInterval); relayTimers=[];
-  try{relayWs&&relayWs.close();}catch(e){} relayWs=null; }
-function createRoom(){
-  audio(); cleanupPeer();
-  G.mode='host'; G.myIndex=0;
-  G.names[0]=myName(); G.names[1]='RIVAL';
-  roomCode=makeCode();
-  $('menu').classList.add('hidden'); $('lobby').classList.remove('hidden');
-  $('lobby-title').textContent='Room created';
-  $('lobby-sub').textContent='Share this code with your opponent';
-  $('big-code').textContent=roomCode;
-  $('lobby-status').textContent='Opening room…';
-  peer=new Peer(peerIdFor(roomCode),PEER_OPTS);
-  startRelay('host',roomCode);
-  peer.on('open',()=>{ $('lobby-status').textContent='Waiting for opponent to join…'; });
-  peer.on('connection',c=>{
-    if(conn){ c.on('open',()=>c.send({t:'full'})); return; }
-    conn=c; wireHostConn();
-  });
-  peer.on('error',err=>{
-    if(err.type==='unavailable-id'){ createRoom(); return; } // code collision, new code
-    $('lobby-status').textContent='Waiting for opponent to join… (relay active)';
-  });
+function netChip(){
+  const el=$('net-chip'); if(!el) return;
+  if(!joined){ el.classList.add('hidden'); return; }
+  el.classList.remove('hidden');
+  el.textContent=reconnecting?'● Reconnecting…':(transport==='peer'?'● Direct':'● Relay');
+  el.classList.toggle('bad',reconnecting);
 }
-function wireHostConn(){
-  conn.on('open',()=>{ /* wait for hello */ });
-  conn.on('data',d=>{
-    if(d.t==='hello'){
-      if(matchStarted) return; matchStarted=true; if(!activeSend&&conn&&conn.open) activeSend=o=>conn.send(o);
-      G.names[1]=(d.name||'RIVAL').slice(0,14);
-      connSend({t:'welcome',hostName:G.names[0]});
-      startMatch();
+function setTransport(t){
+  if(transport!==t){ transport=t; }
+  reconnecting=false; lastRecvAt=performance.now(); netChip();
+  // flush anything queued while no transport was up
+  pendingAcks.forEach(p=>{ if(!p.sent) sendPending(p); });
+}
+function rawSend(via,obj){
+  try{
+    if(via==='relay'&&relaySendFn) return relaySendFn(obj);
+    if(via==='peer'&&peerSendFn) return peerSendFn(obj);
+  }catch(e){}
+  return false;
+}
+function sendPending(p){
+  p.sent=rawSend(transport,p.obj)||rawSend(transport==='relay'?'peer':'relay',p.obj);
+  p.tries++;
+}
+function connSend(obj){
+  obj.from=mySession; obj.seq=++netSeq;
+  if(CRITICAL.has(obj.t)){
+    obj.id=mySession+':'+(++intentSeq);
+    const p={obj,tries:0,sent:false,timer:null};
+    pendingAcks.set(obj.id,p);
+    sendPending(p);
+    p.timer=setInterval(()=>{
+      if(!pendingAcks.has(obj.id)){ clearInterval(p.timer); return; }
+      if(p.tries>14){ clearInterval(p.timer); pendingAcks.delete(obj.id); return; }
+      sendPending(p);
+    },450);
+    return;
+  }
+  if(!rawSend(transport,obj)) rawSend(transport==='relay'?'peer':'relay',obj);
+}
+function sendToHost(obj){ connSend(obj); }
+function sendLeaveBoth(){
+  const o={t:'leave',from:mySession,seq:++netSeq};
+  rawSend('relay',o); rawSend('peer',o);
+}
+function cleanupPeer(){
+  joinTimers.forEach(clearTimeout); joinTimers=[];
+  relayTimers.forEach(clearInterval); relayTimers=[];
+  if(watchdogTimer){ clearInterval(watchdogTimer); watchdogTimer=null; }
+  if(peerRetryTimer){ clearTimeout(peerRetryTimer); peerRetryTimer=null; }
+  pendingAcks.forEach(p=>clearInterval(p.timer)); pendingAcks.clear();
+  seenIntents.clear();
+  try{conn&&conn.close();}catch(e){} try{peer&&peer.destroy();}catch(e){}
+  try{relayWs&&relayWs.close();}catch(e){}
+  peer=null; conn=null; relayWs=null; relayReady=false;
+  relaySendFn=null; peerSendFn=null; transport=null;
+  matchStarted=false; joined=false; peerSession=null; reconnecting=false;
+  relayRetry=0; lastStateSeq=-1; netChip();
+}
+function startWatchdog(){
+  if(watchdogTimer) clearInterval(watchdogTimer);
+  let pingN=0;
+  watchdogTimer=setInterval(()=>{
+    if(!joined||leaving) return;
+    pingN++;
+    if(pingN%2===0) connSend({t:'ping'});
+    const silent=performance.now()-lastRecvAt;
+    if(silent>3500&&!reconnecting){
+      reconnecting=true; netChip();
+      toast('Connection hiccup — reconnecting…',3000);
+      // probe the other transport / re-hello so the peer can re-welcome us
+      const otherT=transport==='relay'?'peer':'relay';
+      rawSend(otherT,{t:'ping',from:mySession,seq:++netSeq});
+      if(G.mode==='guest'){
+        const hello={t:'hello',name:G.names[1],touch:isTouch,from:mySession,seq:++netSeq};
+        rawSend('relay',hello); rawSend('peer',hello);
+        if(!relayWs) startRelay('guest',roomCode);
+        if(!conn||!conn.open) startPeerGuest(roomCode);
+      } else if(G.mode==='host'){
+        if(!relayWs) startRelay('host',roomCode);
+        connSend({t:'welcome',hostName:G.names[0]});
+        sendState(true);
+      }
     }
-    else if(d.t==='input'){ guestInput={x:clamp(d.x,-1,1),z:clamp(d.z,-1,1)}; }
+    if(silent>20000){ opponentLeft(); }
+  },1000);
+}
+function handleNetMessage(d,via){
+  if(!d||typeof d!=='object'||!d.t) return;
+  if(d.to&&d.to!==mySession) return;
+  // Session gate: host accepts one guest session; guest accepts one host.
+  if(G.mode==='host'&&peerSession&&d.from!==peerSession){
+    if(d.t==='hello') rawSend(via,{t:'full',from:mySession,to:d.from,seq:++netSeq});
+    return;
+  }
+  if(G.mode==='guest'&&peerSession&&d.from!==peerSession) return;
+  if(!joined||via===transport||reconnecting) lastRecvAt=performance.now();
+  if(d.t==='ack'){ const p=pendingAcks.get(d.ackId);
+    if(p){ clearInterval(p.timer); pendingAcks.delete(d.ackId); } return; }
+  if(CRITICAL.has(d.t)&&d.id){
+    rawSend(via,{t:'ack',ackId:d.id,from:mySession,seq:++netSeq});
+    if(seenIntents.has(d.id)) return;      // retry duplicate: ack, don't re-apply
+    seenIntents.add(d.id);
+    if(seenIntents.size>400) seenIntents.clear();
+  }
+  if(d.t==='ping'){ rawSend(via,{t:'pong',from:mySession,seq:++netSeq});
+    if(reconnecting&&joined) setTransport(via); return; }
+  if(d.t==='pong'){ if(reconnecting&&joined) setTransport(via); return; }
+  if(G.mode==='host'){
+    if(d.t==='hello'){
+      const isNew=!peerSession;
+      peerSession=d.from; guestTouch=!!d.touch;
+      G.names[1]=(d.name||'RIVAL').slice(0,14);
+      if(isNew){
+        joined=true; matchStarted=true; setTransport(via);
+        connSend({t:'welcome',hostName:G.names[0]});
+        startMatch(); startWatchdog(); sendState(true);
+      } else {
+        // reconnect / duplicate hello: re-welcome, never restart the match
+        if(reconnecting||!transport) setTransport(via);
+        connSend({t:'welcome',hostName:G.names[0]});
+        sendState(true);
+      }
+      return;
+    }
+    if(!joined) return;
+    if(d.t==='input'){ guestInput={x:clamp(d.x,-1,1),z:clamp(d.z,-1,1)}; }
     else if(d.t==='swing'){ if(inMatch()&&!G.paused) trySwing(1,clamp(d.aimX,-1,1),clamp(d.power,0.2,1)); }
     else if(d.t==='shot'){ if(inMatch()&&!G.paused) guestShot={aimX:clamp(d.aimX,-1.3,1.3),power:clamp(d.power,0.2,1.08),depth:clamp(d.depth==null?0.65:d.depth,0,1.1),timingQ:clamp(d.timingQ==null?1:d.timingQ,0.25,1),at:performance.now()}; }
     else if(d.t==='serve'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='serve'){ guestServe={aimX:clamp(d.aimX,-1.3,1.3),power:clamp(d.power,0.2,1.05)}; startToss(1); } }
     else if(d.t==='toss'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='serve') startToss(1); }
     else if(d.t==='serveStrike'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='toss'){ guestServe=null; strikeServe(1,clamp(d.aimX,-1.3,1.3),clamp(d.power,0.2,1.05)); } }
-    else if(d.t==='rematch'){ G.rematchVotes[1]=true; checkRematch(); }
+    else if(d.t==='rematch'){ G.rematchVotes[1]=true; checkRematch(); sendState(true); }
     else if(d.t==='leave'){ opponentLeft(); }
+  } else if(G.mode==='guest'){
+    if(d.t==='welcome'){
+      peerSession=d.from;
+      G.names[0]=(d.hostName||'HOST').slice(0,14);
+      if(!joined){
+        joined=true; matchStarted=true;
+        joinTimers.forEach(clearTimeout); joinTimers=[];
+        setTransport(via); startMatch(); startWatchdog();
+      } else if(reconnecting||!transport){ setTransport(via); toast('Reconnected ✓'); }
+      return;
+    }
+    if(d.t==='full'&&!joined){
+      $('menu-status').textContent='That room already has two players.';
+      cleanupPeer(); G.mode='menu'; return;
+    }
+    if(!joined) return;
+    if(d.t==='state') applyState(d);
+    else if(d.t==='leave') opponentLeft();
+  }
+}
+
+/* Relay transport: Supabase Realtime broadcast (public channel, publishable
+   key). Verified join+broadcast against the live project. Relay-first
+   because PeerJS WebRTC has no TURN here and mobile NAT/CGNAT blocks it. */
+function startRelay(role,code){
+  if(relayWs&&(relayWs.readyState===0||relayWs.readyState===1)) return;
+  const devRelay=new URLSearchParams(location.search).get('relay');
+  const topic='realtime:iconic-tennis-'+code.toLowerCase();
+  let ref=0, joinOk=false;
+  const wsUrl=devRelay||(SUPA_URL.replace('https://','wss://')+'/realtime/v1/websocket?apikey='+SUPA_KEY+'&vsn=1.0.0');
+  let ws; try{ ws=new WebSocket(wsUrl); }catch(e){ scheduleRelayRetry(role,code); return; }
+  relayWs=ws;
+  const sendRaw=o=>{ if(ws.readyState===1){ ws.send(JSON.stringify(o)); return true; } return false; };
+  relaySendFn=o=>{
+    if(devRelay) return sendRaw({room:code,from:role,data:o});
+    return sendRaw({topic,event:'broadcast',payload:{type:'broadcast',event:'msg',
+      payload:{from:role,data:o}},ref:String(++ref)});
+  };
+  ws.onopen=()=>{
+    if(devRelay){ sendRaw({room:code,from:role,data:{t:'__join'}}); onRelayReady(); }
+    else sendRaw({topic,event:'phx_join',payload:{config:{broadcast:{self:false,ack:false},
+      presence:{key:role+'-'+mySession},private:false}},ref:String(++ref)});
+  };
+  function onRelayReady(){
+    joinOk=true; relayReady=true; relayRetry=0;
+    if(role==='host'&&!joined)
+      $('lobby-status').textContent='Waiting for opponent to join… (room is live)';
+    if(role==='guest'&&!joined){
+      $('menu-status').textContent='Searching for host in room '+code+'…';
+      const hello=()=>{ if(!joined) rawSend('relay',
+        {t:'hello',name:G.names[1],touch:isTouch,from:mySession,seq:++netSeq}); };
+      hello();
+      const iv=setInterval(()=>{ if(joined){ clearInterval(iv); return; } hello(); },1500);
+      relayTimers.push(iv);
+    }
+    if(joined&&reconnecting&&role==='guest')
+      rawSend('relay',{t:'hello',name:G.names[1],touch:isTouch,from:mySession,seq:++netSeq});
+    if(joined&&reconnecting&&role==='host'){ connSend({t:'welcome',hostName:G.names[0]}); sendState(true); }
+  }
+  ws.onmessage=ev=>{
+    let m; try{ m=JSON.parse(ev.data); }catch(e){ return; }
+    if(!devRelay){
+      if(m.event==='phx_reply'){
+        if(m.payload&&m.payload.status==='ok'&&!joinOk) onRelayReady();
+        else if(m.payload&&m.payload.status!=='ok'&&!joinOk){
+          if(role==='host'&&!joined) $('lobby-status').textContent='Relay refused — retrying…';
+          try{ws.close();}catch(e){}
+        }
+        return;
+      }
+      if(m.event!=='broadcast'||!m.payload||m.payload.event!=='msg') return;
+      m=m.payload.payload;
+    }
+    if(!m||m.from===role) return;
+    if(m.data) handleNetMessage(m.data,'relay');
+  };
+  ws.onclose=()=>{
+    if(relayWs===ws){ relayWs=null; relayReady=false; relaySendFn=null; }
+    if(transport==='relay') transport=null;
+    if(leaving||G.mode==='menu') return;
+    if(joined&&!reconnecting){ reconnecting=true; netChip(); }
+    scheduleRelayRetry(role,code);
+  };
+  ws.onerror=()=>{ try{ws.close();}catch(e){} };
+  if(!devRelay){
+    const hb=setInterval(()=>{ if(ws.readyState!==1){ clearInterval(hb); return; }
+      sendRaw({topic:'phoenix',event:'heartbeat',payload:{},ref:String(++ref)}); },25000);
+    relayTimers.push(hb);
+  }
+}
+function scheduleRelayRetry(role,code){
+  if(leaving||G.mode==='menu'||roomCode!==code) return;
+  relayRetry++;
+  const wait=Math.min(8000,800*Math.pow(1.7,Math.min(relayRetry,5)));
+  const t=setTimeout(()=>{ if(roomCode===code&&G.mode!=='menu') startRelay(role,code); },wait);
+  relayTimers.push(t);
+}
+
+/* Direct transport: PeerJS WebRTC, raced in parallel, used if it wins or
+   as failover. No TURN, so it is never the only path. */
+function wirePeerConn(role){
+  conn.on('open',()=>{
+    peerSendFn=o=>{ if(conn&&conn.open){ conn.send(o); return true; } return false; };
+    if(role==='guest'&&!joined){
+      const hello=()=>{ if(!joined&&conn&&conn.open) conn.send(
+        {t:'hello',name:G.names[1],touch:isTouch,from:mySession,seq:++netSeq}); };
+      hello();
+      const iv=setInterval(()=>{ if(joined||!conn||!conn.open){ clearInterval(iv); return; } hello(); },1500);
+      relayTimers.push(iv);
+    }
+    if(role==='guest'&&joined&&reconnecting&&conn&&conn.open)
+      conn.send({t:'hello',name:G.names[1],touch:isTouch,from:mySession,seq:++netSeq});
   });
-  conn.on('close',()=>{ if(inMatch()||G.phase==='matchEnd') opponentLeft(); });
+  conn.on('data',d=>handleNetMessage(d,'peer'));
+  conn.on('close',()=>{
+    peerSendFn=null;
+    if(transport==='peer'){ transport=null; if(joined&&!leaving){ reconnecting=true; netChip(); } }
+  });
   conn.on('error',()=>{});
 }
+function startPeerHost(code){
+  try{ peer=new Peer(peerIdFor(code),PEER_OPTS); }catch(e){ return; }
+  peer.on('connection',c=>{
+    if(conn&&conn.open&&joined){ c.on('open',()=>c.send({t:'full',from:mySession,seq:++netSeq})); return; }
+    conn=c; wirePeerConn('host');
+  });
+  peer.on('error',err=>{
+    if(err&&err.type==='unavailable-id'&&!joined&&performance.now()-roomCreatedAt<4000){
+      createRoom(); return;   // code collision before anyone could join: new code
+    }
+    if(!joined) $('lobby-status').textContent='Waiting for opponent to join… (room is live)';
+  });
+  peer.on('disconnected',()=>{ try{peer.reconnect();}catch(e){} });
+}
+function startPeerGuest(code){
+  if(peer&&!peer.destroyed&&conn&&(conn.open||conn.peerConnection)) return;
+  try{ if(peer) peer.destroy(); }catch(e){}
+  try{ peer=new Peer(undefined,PEER_OPTS); }catch(e){ return; }
+  peer.on('open',()=>{
+    conn=peer.connect(peerIdFor(code),{reliable:true});
+    wirePeerConn('guest');
+  });
+  peer.on('error',()=>{
+    if(!joined) $('menu-status').textContent='Searching for host in room '+code+'…';
+    if(peerRetryTimer) clearTimeout(peerRetryTimer);
+    peerRetryTimer=setTimeout(()=>{ if(roomCode===code&&G.mode==='guest'&&(!joined||reconnecting)) startPeerGuest(code); },6000);
+  });
+  peer.on('disconnected',()=>{ try{peer.reconnect();}catch(e){} });
+}
+
+let roomCreatedAt=0;
+function createRoom(){
+  audio(); cleanupPeer(); leaving=false;
+  mySession=newSession();
+  G.mode='host'; G.myIndex=0;
+  G.names[0]=myName(); G.names[1]='RIVAL';
+  roomCode=makeCode(); roomCreatedAt=performance.now();
+  $('menu').classList.add('hidden'); $('lobby').classList.remove('hidden');
+  $('lobby-title').textContent='Room created';
+  $('lobby-sub').textContent='Share this code or the invite link with your opponent';
+  $('big-code').textContent=roomCode;
+  $('lobby-status').textContent='Opening room…';
+  startRelay('host',roomCode);          // relay first: works through mobile NAT
+  startPeerHost(roomCode);              // direct raced in parallel
+}
 function joinRoom(code){
-  audio(); cleanupPeer();
-  code=(code||'').trim().toUpperCase();
+  audio(); cleanupPeer(); leaving=false;
+  code=(code||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
   if(code.length<4){ $('menu-status').textContent='Enter the room code first.'; return; }
+  mySession=newSession();
   G.mode='guest'; G.myIndex=1; roomCode=code;
   G.names[1]=myName(); G.names[0]='HOST';
   $('menu-status').textContent='Connecting to room '+code+'…';
-  peer=new Peer(undefined,PEER_OPTS);
-  let joined=false;
-  const failTimer=setTimeout(()=>{ if(!joined){ $('menu-status').textContent='Direct connection slow — trying relay…'; startRelay('guest',code); } },4500);
-  const failTimer2=setTimeout(()=>{ if(!joined){
-    $('menu-status').textContent='Could not reach that room. Check the code & that host is waiting, then retry.';
-    cleanupPeer(); } },22000);
-  peer.on('open',()=>{
-    conn=peer.connect(peerIdFor(code),{reliable:true});
-    conn.on('open',()=>{ conn.send({t:'hello',name:G.names[1]}); });
-    conn.on('data',d=>{
-      if(d.t==='welcome'){ joined=true; matchStarted=true; clearTimeout(failTimer); clearTimeout(failTimer2); if(!activeSend&&conn&&conn.open) activeSend=o=>conn.send(o);
-        G.names[0]=(d.hostName||'HOST').slice(0,14); startMatch(); }
-      else if(d.t==='state') applyState(d);
-      else if(d.t==='full'){ clearTimeout(failTimer);
-        $('menu-status').textContent='That room already has two players.'; cleanupPeer(); }
-      else if(d.t==='leave') opponentLeft();
-    });
-    conn.on('close',()=>{ if(joined&&(inMatch()||G.phase==='matchEnd')) opponentLeft(); });
-    conn.on('error',()=>{});
-  });
-  peer.on('error',err=>{
-    if(!joined){ $('menu-status').textContent='Trying relay connection…'; startRelay('guest',code); }
-  });
+  startRelay('guest',code);             // relay first
+  joinTimers.push(setTimeout(()=>startPeerGuest(code),500));
+  joinTimers.push(setTimeout(()=>{
+    if(!joined){
+      $('menu-status').textContent='Could not reach that room. Check the code & that the host is still waiting, then retry.';
+      cleanupPeer(); G.mode='menu';
+    }
+  },30000));
 }
-function sendToHost(obj){ connSend(obj); }
 function opponentLeft(){
-  if(G.phase==='menu') return;
+  if(G.phase==='menu'||leaving) return;
+  leaving=true;
   showMessage('Opponent left','',2000); toast('Opponent disconnected');
   setTimeout(()=>toMenu(),1600);
 }
 function checkRematch(){
-  if(G.rematchVotes[0]&&G.rematchVotes[1]){ $('end').classList.add('hidden'); resetMatch(); startCountdown(); }
-  else $('end-status').textContent='Waiting for opponent to accept rematch…';
+  if(G.rematchVotes[0]&&G.rematchVotes[1]){
+    $('end').classList.add('hidden'); resetMatch(); startCountdown();
+  } else $('end-status').textContent='Waiting for opponent to accept rematch…';
 }
 
-/* State sync: host -> guest @20Hz */
+/* State sync: host -> guest @20Hz, sequenced, stale packets dropped */
 function snapshot(){
   return { t:'state', phase:G.phase, server:G.server, serveSide:G.serveSide, faults:G.faults,
     points:G.points, games:G.games, sets:G.sets, setHistory:G.setHistory, tiebreak:G.tiebreak,
     rally:G.rally, lastHitter:G.lastHitter, bounces:G.bounces, serveInPlay:G.serveInPlay,
     names:G.names, matchWinner:G.matchWinner, countdownN:G.countdownN,
+    rematchVotes:G.rematchVotes,
     ball:{p:G.ball.pos.toArray(),v:G.ball.vel.toArray(),live:G.ball.live,heldBy:G.ball.heldBy},
     players:players.map(p=>({p:p.pos.toArray(),v:[p.vel.x,p.vel.z],sw:p.swingT,sk:p.swingKind,
       to:p.tossT,ce:p.celebrateT})) };
 }
 function sendState(force=false){
-  if(G.mode!=='host') return;
+  if(G.mode!=='host'||!joined) return;
   connSend(snapshot());
 }
 let guestBallTarget=null, guestPlayerTargets=[null,null];
 function applyState(s){
+  if(typeof s.seq==='number'){ if(s.seq<=lastStateSeq) return; lastStateSeq=s.seq; }
   const prevPhase=G.phase;
   Object.assign(G,{phase:s.phase,server:s.server,serveSide:s.serveSide,faults:s.faults,
     points:s.points,games:s.games,sets:s.sets,setHistory:s.setHistory,tiebreak:s.tiebreak,
     rally:s.rally,lastHitter:s.lastHitter,bounces:s.bounces,serveInPlay:s.serveInPlay,
-    names:s.names,matchWinner:s.matchWinner,countdownN:s.countdownN});
+    names:s.names,matchWinner:s.matchWinner,countdownN:s.countdownN,
+    rematchVotes:s.rematchVotes||G.rematchVotes});
   guestBallTarget={p:new THREE.Vector3().fromArray(s.ball.p),v:new THREE.Vector3().fromArray(s.ball.v)};
   G.ball.live=s.ball.live; G.ball.heldBy=s.ball.heldBy;
   s.players.forEach((sp,i)=>{
@@ -1369,79 +1626,11 @@ function applyState(s){
     }
     if(G.phase==='serve'||G.phase==='countdown') $('end').classList.add('hidden');
   }
+  if(G.phase==='matchEnd')
+    $('end-status').textContent=(G.rematchVotes[0]&&!G.rematchVotes[1])
+      ?'Host wants a rematch — tap Rematch to accept'
+      :(G.rematchVotes[1]&&!G.rematchVotes[0])?'Rematch requested — waiting for host…':'';
   updateHUD();
-}
-
-
-/* Relay transport: Supabase Realtime broadcast (fallback if WebRTC P2P blocked).
-   Uses the project's publishable (public) key — safe in client code. */
-const SUPA_URL='https://xbtmjzxntwhgdunojifd.supabase.co';
-const SUPA_KEY='sb_publishable_5VhcQ6HaQoI21JOkx8-YtA_7tSa6QL_';
-function startRelay(role,code){
-  if(relayWs) return;
-  const devRelay=new URLSearchParams(location.search).get('relay');
-  const topic='realtime:iconic-tennis-'+code.toLowerCase();
-  let ref=0, joined=false;
-  const wsUrl=devRelay||(SUPA_URL.replace('https://','wss://')+'/realtime/v1/websocket?apikey='+SUPA_KEY+'&vsn=1.0.0');
-  let ws; try{ ws=new WebSocket(wsUrl); }catch(e){ return; }
-  relayWs=ws;
-  const sendRaw=o=>{ if(ws.readyState===1) ws.send(JSON.stringify(o)); };
-  const relaySend=o=>{ // game message -> broadcast
-    if(devRelay) sendRaw({room:code,from:role,data:o});
-    else sendRaw({topic,event:'broadcast',payload:{type:'broadcast',event:'msg',
-      payload:{from:role,data:o}},ref:String(++ref)});
-  };
-  ws.onopen=()=>{
-    if(devRelay){ sendRaw({room:code,from:role,data:{t:'__join'}}); joined=true; onRelayReady(); }
-    else sendRaw({topic,event:'phx_join',payload:{config:{broadcast:{self:false,ack:false},
-      presence:{key:role},private:false}},ref:String(++ref)});
-  };
-  function onRelayReady(){
-    if(role==='guest'&&!matchStarted){
-      const hello=()=>{ if(!matchStarted) relaySend({t:'hello',name:G.names[1]}); };
-      hello(); relayTimers.push(setInterval(hello,1800));
-    }
-  }
-  ws.onmessage=ev=>{
-    let m; try{ m=JSON.parse(ev.data); }catch(e){ return; }
-    if(!devRelay){
-      if(m.event==='phx_reply'&&m.payload&&m.payload.status==='ok'&&!joined){ joined=true; onRelayReady(); return; }
-      if(m.event!=='broadcast'||!m.payload||m.payload.event!=='msg') return;
-      m=m.payload.payload;
-    }
-    if(!m||m.from===role) return;
-    const d=m.data; if(!d) return;
-    if(role==='host'){
-      if(d.t==='hello'){
-        if(matchStarted) return;
-        matchStarted=true; activeSend=relaySend;
-        G.names[1]=(d.name||'RIVAL').slice(0,14);
-        relaySend({t:'welcome',hostName:G.names[0]});
-        startMatch();
-      } else if(activeSend===relaySend){
-        if(d.t==='input') guestInput={x:clamp(d.x,-1,1),z:clamp(d.z,-1,1)};
-        else if(d.t==='swing'){ if(inMatch()&&!G.paused) trySwing(1,clamp(d.aimX,-1,1),clamp(d.power,0.2,1)); }
-    else if(d.t==='shot'){ if(inMatch()&&!G.paused) guestShot={aimX:clamp(d.aimX,-1.3,1.3),power:clamp(d.power,0.2,1.08),depth:clamp(d.depth==null?0.65:d.depth,0,1.1),timingQ:clamp(d.timingQ==null?1:d.timingQ,0.25,1),at:performance.now()}; }
-    else if(d.t==='serve'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='serve'){ guestServe={aimX:clamp(d.aimX,-1.3,1.3),power:clamp(d.power,0.2,1.05)}; startToss(1); } }
-    else if(d.t==='toss'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='serve') startToss(1); }
-    else if(d.t==='serveStrike'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='toss'){ guestServe=null; strikeServe(1,clamp(d.aimX,-1.3,1.3),clamp(d.power,0.2,1.05)); } }
-        else if(d.t==='rematch'){ G.rematchVotes[1]=true; checkRematch(); }
-        else if(d.t==='leave') opponentLeft();
-      }
-    } else { // guest
-      if(d.t==='welcome'&&!matchStarted){
-        matchStarted=true; activeSend=relaySend;
-        G.names[0]=(d.hostName||'HOST').slice(0,14);
-        startMatch();
-      } else if(d.t==='state'&&matchStarted) applyState(d);
-      else if(d.t==='leave') opponentLeft();
-    }
-  };
-  ws.onclose=()=>{ if(relayWs===ws) relayWs=null;
-    if(matchStarted&&activeSend===relaySend&&(inMatch()||G.phase==='matchEnd')) opponentLeft(); };
-  ws.onerror=()=>{};
-  if(!devRelay) relayTimers.push(setInterval(()=>sendRaw(
-    {topic:'phoenix',event:'heartbeat',payload:{},ref:String(++ref)}),25000));
 }
 
 /* ---------- Match flow ---------- */
@@ -1464,6 +1653,7 @@ function startCountdown(){
   sendState(true);
 }
 function toMenu(){
+  leaving=false;
   G.phase='menu'; G.mode='menu'; G.paused=false; cleanupPeer(); roomCode='';
   $('hud').classList.add('hidden'); hideSwipeHint(); queuedShot=null; queuedServe=null; guestShot=null; guestServe=null;
   $('pause').classList.add('hidden'); $('end').classList.add('hidden');
@@ -1526,7 +1716,7 @@ function frame(now){
     // local player
     if(G.phase!=='countdown') movePlayer(G.myIndex,inputVector(),dt,isTouch?8.5:7.4);
     if(G.mode==='solo') aiThink(dt);
-    else movePlayer(1,guestInput,dt,8.5);
+    else movePlayer(1,guestTouch?autoMoveVector(1):guestInput,dt,8.5);
     runQueuedShots();
     stepBall(dt);
     if(G.phase==='countdown'){
@@ -1552,7 +1742,7 @@ function frame(now){
     // local prediction for my player, host authoritative for ball/opponent
     if(G.phase!=='countdown') movePlayer(G.myIndex,inputVector(),dt,isTouch?8.5:7.4);
     netTimer+=dt;
-    if(netTimer>0.05){ netTimer=0; const v=inputVector(); sendToHost({t:'input',x:v.x,z:v.z}); }
+    if(netTimer>0.05){ netTimer=0; if(!isTouch){ const v=inputVector(); sendToHost({t:'input',x:v.x,z:v.z}); } }
     if(guestBallTarget){
       if(G.ball.live){ // extrapolate + correct
         G.ball.pos.addScaledVector(guestBallTarget.v,dt);
@@ -1561,7 +1751,7 @@ function frame(now){
     }
     guestPlayerTargets.forEach((tp,i)=>{
       if(!tp) return;
-      if(i===G.myIndex) players[i].pos.lerp(tp,Math.min(1,dt*3)); // gentle correction
+      if(i===G.myIndex) players[i].pos.lerp(tp,Math.min(1,dt*7)); // host-authoritative correction
       else { players[i].pos.lerp(tp,Math.min(1,dt*16));
         players[i].speedVis=Math.hypot(players[i].vel.x,players[i].vel.z); }
     });
@@ -1619,17 +1809,18 @@ function togglePause(){
   G.paused=!G.paused;
   $('pause').classList.toggle('hidden',!G.paused);
 }
-$('btn-solo').onclick=()=>{ audio(); SFX.click(); cleanupPeer(); roomCode='';
+$('btn-solo').onclick=()=>{ audio(); SFX.click(); cleanupPeer(); leaving=false; roomCode='';
   G.mode='solo'; G.myIndex=0; G.names=[myName(),'ACE (AI)']; startMatch(); };
 $('btn-create').onclick=()=>{ SFX.click(); createRoom(); };
 $('btn-join').onclick=()=>{ SFX.click(); joinRoom($('join-code').value); };
 $('join-code').addEventListener('keydown',e=>{ if(e.key==='Enter') joinRoom($('join-code').value); });
-$('btn-lobby-cancel').onclick=()=>{ cleanupPeer(); toMenu(); };
+$('btn-lobby-cancel').onclick=()=>{ leaving=true; sendLeaveBoth(); cleanupPeer(); toMenu(); };
 $('btn-copy').onclick=async()=>{ try{ await navigator.clipboard.writeText(roomCode); toast('Code copied: '+roomCode); }
   catch(e){ toast('Room code: '+roomCode); } };
 $('btn-share').onclick=async()=>{
-  const text='Play me at Iconic Tennis 🎾 Room code: '+roomCode+' — '+location.href;
-  if(navigator.share){ try{ await navigator.share({title:'Iconic Tennis',text,url:location.href}); }catch(e){} }
+  const invite=location.origin+location.pathname+'?room='+roomCode;
+  const text='Play me at Iconic Tennis 🎾 Room code: '+roomCode+' — '+invite;
+  if(navigator.share){ try{ await navigator.share({title:'Iconic Tennis',text,url:invite}); }catch(e){} }
   else { try{ await navigator.clipboard.writeText(text); toast('Invite copied — paste it to your opponent'); }catch(e){ toast(text,4000); } }
 };
 $('btn-how').onclick=()=>$('how').classList.remove('hidden');
@@ -1645,14 +1836,15 @@ $('btn-pause').onclick=togglePause;
 $('btn-resume').onclick=togglePause;
 $('btn-restart').onclick=()=>{ G.paused=false; $('pause').classList.add('hidden');
   if(isHostSim()){ resetMatch(); startCountdown(); } };
-$('btn-quit').onclick=()=>{ connSend({t:'leave'}); toMenu(); };
-$('btn-end-menu').onclick=()=>{ connSend({t:'leave'}); toMenu(); };
+$('btn-quit').onclick=()=>{ leaving=true; sendLeaveBoth(); setTimeout(toMenu,180); };
+$('btn-end-menu').onclick=()=>{ leaving=true; sendLeaveBoth(); setTimeout(toMenu,180); };
 $('btn-rematch').onclick=()=>{
   if(G.mode==='solo'){ $('end').classList.add('hidden'); resetMatch(); startCountdown(); return; }
   if(G.mode==='host'){ G.rematchVotes[0]=true; $('end-status').textContent='Waiting for opponent…'; checkRematch(); }
   if(G.mode==='guest'){ sendToHost({t:'rematch'}); $('end-status').textContent='Rematch requested — waiting for host…'; }
 };
-addEventListener('beforeunload',()=>{ connSend({t:'leave'}); });
+addEventListener('beforeunload',()=>{ sendLeaveBoth(); });
+addEventListener('pagehide',()=>{ sendLeaveBoth(); });
 
 // Deep link ?room=CODE
 const urlRoom=new URLSearchParams(location.search).get('room');
@@ -1662,4 +1854,4 @@ updateHUD();
 requestAnimationFrame(frame);
 setTimeout(()=>{ const l=$('loading'); l.style.opacity='0';
   setTimeout(()=>l.remove(),550); },450);
-window.ICONIC={G,players,setTimeScale:v=>{timeScale=v},get assetsReady(){return assetsReady},swipeToShot,autoTarget,get queuedShot(){return queuedShot},get queuedServe(){return queuedServe},get peer(){return peer},get conn(){return conn}};
+window.ICONIC={G,players,renderer,setTimeScale:v=>{timeScale=v},get assetsReady(){return assetsReady},swipeToShot,autoTarget,queueShotIntent,handleMobileGesture,createRoom,joinRoom,get queuedShot(){return queuedShot},get queuedServe(){return queuedServe},get peer(){return peer},get conn(){return conn},net:()=>({transport,joined,matchStarted,roomCode,relayReady,reconnecting,guestTouch,lastRecvAge:Math.round(performance.now()-lastRecvAt)})};

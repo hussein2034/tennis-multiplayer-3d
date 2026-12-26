@@ -21,9 +21,13 @@ phone-vs-PC in real time — or rally solo against the AI.
 | | Move | Swing | Aim / power |
 |---|---|---|---|
 | **PC** | WASD / arrow keys | Hold + release **Space** or **J** (or mouse hold) | A/D aims, hold longer = more power |
-| **Mobile portrait** | Drag left joystick | **Swipe** on the court, or hold/release SWING | Swipe direction aims, longer swipe = more power |
+| **Mobile portrait** | Automatic — your player runs to intercept the ball | **Swipe in the direction you want to play the ball** (eFootball-penalty style; no joystick, no button, no line drawn) | Swipe left/right aims, swipe up = deep/power, swipe down/short = drop shot, faster swipe = more power |
 
-**Serve:** press/tap swing to toss, press/tap again at the top of the toss.
+**Serve (mobile):** swipe up — direction aims, speed is power. You can swipe
+early while the ball is coming; your player strikes when it arrives. A tap
+plays a safe shot back. Identical control for both players (host and guest),
+with swipe direction always relative to your own screen.
+**Serve (PC):** press swing to toss, press again at the top of the toss.
 **Scoring:** real tennis — 15/30/40, deuce & advantage, games to 6 (win by 2),
 tiebreak at 6–6, best of 3 sets, two faults loses the point.
 

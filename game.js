@@ -498,8 +498,8 @@ function placeForServe(){
 function updateServeHint(){
   if(G.phase!=='serve'&&G.phase!=='toss') return;
   if(G.server===G.myIndex)
-    setHint(isTouch?'Tap SWING to toss · tap again at the top to serve':'SPACE to toss · SPACE again at the top to serve');
-  else setHint(G.mode==='solo'?'Get ready to return…':'Waiting for serve…');
+    setHint(isTouch?'Swipe up to serve — direction aims, speed is power':'SPACE to toss · SPACE again at the top to serve');
+  else setHint(isTouch?'Ball coming — swipe the direction you want to return it':'Get ready to return…');
 }
 
 /* ---------- Ball physics & hitting (host authoritative) ---------- */
@@ -530,7 +530,7 @@ function launchBall(from,target,flightTime,clearNet=true){
   G.ball.pos.copy(from); G.ball.vel.set(vx,vy,vz);
   G.ball.live=true; G.ball.heldBy=-1; G.bounces=0; trailHist.length=0;
 }
-function trySwing(idx,aimX,power){
+function trySwing(idx,aimX,power,opts={}){
   const p=players[idx];
   if(G.phase==='serve'&&G.server===idx){ startToss(idx); return; }
   if(G.phase==='toss'&&G.server===idx){ strikeServe(idx,aimX,power); return; }
@@ -550,13 +550,20 @@ function trySwing(idx,aimX,power){
   }
   // Quality: ideal contact ~1.05m away, ball height ~1m
   const distErr=Math.abs(dist-1.05), hErr=Math.abs(b.y-1.0);
-  const qualityHit=clamp(1-(distErr*0.55+hErr*0.4),0.15,1);
-  const pow=clamp(power,0.25,1);
-  const speed=lerp(13.5,24,pow*0.65+qualityHit*0.35);
-  // Target: aimX -1..1 across court, depth by power
-  const err=(1-qualityHit)*rand(-1,1)*2.4 + (pow>0.92?rand(-1,1)*1.1:0);
-  const tx=clamp(aimX*(COURT.halfW-0.35)+err,-COURT.halfW-2.2,COURT.halfW+2.2);
-  const depth=lerp(6.2,COURT.halfL-0.25,pow) + (1-qualityHit)*rand(-1,2.2);
+  const timingQ=opts.timingQ==null?1:clamp(opts.timingQ,0.25,1);
+  const qualityHit=clamp((1-(distErr*0.55+hErr*0.4))*timingQ,0.12,1);
+  const pow=clamp(power,0.25,1.08);
+  const speed=lerp(13.5,24.5,clamp(pow,0,1)*0.65+qualityHit*0.35);
+  // Target: aimX across court (>|1| = aiming beyond the line: out risk),
+  // opts.depth 0..1 = drop shot .. deep baseline (swipe down .. swipe up)
+  const wild=Math.max(0,Math.abs(aimX)-0.92)+Math.max(0,pow-0.94)*1.6+
+             Math.max(0,(opts.depth==null?0.65:opts.depth)-0.97)*1.4;
+  const err=(1-qualityHit)*rand(-1,1)*2.4 + wild*rand(-1,1)*2.0;
+  const tx=clamp(aimX*(COURT.halfW-0.3)+err,-COURT.halfW-2.4,COURT.halfW+2.4);
+  const depth=(opts.depth==null
+      ? lerp(6.2,COURT.halfL-0.25,clamp(pow,0,1))
+      : lerp(3.1,COURT.halfL-0.15,clamp(opts.depth,0,1)))
+    + (1-qualityHit)*rand(-1,2.2) + wild*rand(0,1.6);
   const tz=-mySide*clamp(depth,2.5,COURT.halfL+2.4);
   const from=new THREE.Vector3(p.pos.x+dx*0.55,Math.max(b.y,0.55),p.pos.z+dz*0.55);
   const distT=Math.hypot(tx-from.x,tz-from.z);
@@ -581,7 +588,7 @@ function strikeServe(idx,aimX,power){
   const b=G.ball.pos;
   const heightErr=Math.abs(b.y-2.85);
   const qualityHit=clamp(1-heightErr*0.62,0.05,1);
-  const pow=clamp(power,0.3,1);
+  const pow=clamp(power,0.3,1.05);
   // target service box: opposite diagonal
   const boxX=-G.serveSide*(COURT.halfW*0.52);
   const errX=(1-qualityHit)*rand(-1,1)*2.6 + aimX*1.1;
@@ -673,8 +680,7 @@ function onBounce(){
 
 /* ---------- Input ---------- */
 const keys={};
-let joyVec={x:0,y:0}, charging=false, chargeStart=0, chargePower=0;
-let swipeAim=0;
+let charging=false, chargeStart=0, chargePower=0;
 addEventListener('keydown',e=>{
   if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
   if(e.repeat) return; keys[e.key.toLowerCase()]=true;
@@ -690,8 +696,6 @@ function localAim(){
   let a=0;
   if(keys['a']||keys['arrowleft']) a-=1;
   if(keys['d']||keys['arrowright']) a+=1;
-  if(Math.abs(joyVec.x)>0.25) a=joyVec.x;
-  if(swipeAim) a=swipeAim;
   // guest view is flipped: screen-left = court +x
   return G.myIndex===1?-a:a;
 }
@@ -719,58 +723,233 @@ function doSwing(aimX,power){
 $('game').addEventListener('mousedown',e=>{ if(!isTouch) startCharge(); });
 addEventListener('mouseup',()=>{ if(!isTouch) releaseCharge(); });
 
-/* Touch: joystick (left) + swipe swing (right side / anywhere else) */
-const joy=$('joy'), knob=$('joy-knob');
-let joyId=null, swipeStart=null;
-function joyMove(t){
-  const r=joy.getBoundingClientRect(), cx=r.left+r.width/2, cy=r.top+r.height/2;
-  let dx=(t.clientX-cx)/(r.width/2), dy=(t.clientY-cy)/(r.height/2);
-  const m=Math.hypot(dx,dy); if(m>1){dx/=m;dy/=m;}
-  joyVec={x:dx,y:dy};
-  knob.style.transform=`translate(calc(-50% + ${dx*36}px),calc(-50% + ${dy*36}px))`;
+/* ---------- Mobile control: eFootball-penalty style swipe-draw ----------
+   No joystick, no swing button, NO line/trail drawn on screen.
+   The player character auto-runs to intercept the ball; the user simply
+   swipes in the direction they want to play the ball (like drawing the
+   shot). Swipe left/right = aim, swipe up = deep/power, swipe down/short
+   = drop shot, swipe speed/length = power. Swiping early queues the shot
+   intent; the character strikes when the ball arrives. Identical for
+   host and guest: screen direction is converted to court direction from
+   each player's own camera view (guest view is flipped), so swipe-left
+   always plays to the left of YOUR screen. */
+let queuedShot=null;        // my shot intent {aimX,power,depth,at,forRally}
+let queuedServe=null;       // my serve intent after swipe-up toss
+let guestShot=null;         // host-side: guest's queued intent (same system)
+let guestServe=null;        // host-side: guest's queued serve intent
+let swipeHintTimer=null;
+function showSwipeHint(ms=2600){
+  if(!isTouch) return;
+  const el=$('swipe-hint'); el.classList.remove('hidden');
+  clearTimeout(swipeHintTimer);
+  swipeHintTimer=setTimeout(()=>el.classList.add('hidden'),ms);
 }
-joy.addEventListener('touchstart',e=>{ e.preventDefault(); audio();
-  joyId=e.changedTouches[0].identifier; joyMove(e.changedTouches[0]); },{passive:false});
-addEventListener('touchmove',e=>{
-  for(const t of e.changedTouches) if(t.identifier===joyId) joyMove(t);
-},{passive:true});
-addEventListener('touchend',e=>{
-  for(const t of e.changedTouches) if(t.identifier===joyId){
-    joyId=null; joyVec={x:0,y:0}; knob.style.transform='translate(-50%,-50%)'; }
-});
-const swingBtn=$('btn-swing');
-swingBtn.addEventListener('touchstart',e=>{ e.preventDefault(); startCharge(); },{passive:false});
-swingBtn.addEventListener('touchend',e=>{ e.preventDefault(); releaseCharge(); },{passive:false});
-// Swipe anywhere on court (Tennis-Clash style): direction aims, length = power
-$('game').addEventListener('touchstart',e=>{
-  const t=e.changedTouches[0];
-  swipeStart={x:t.clientX,y:t.clientY,t:performance.now()};
-},{passive:true});
-$('game').addEventListener('touchend',e=>{
-  if(!swipeStart||!inMatch()) return;
-  const t=e.changedTouches[0];
-  const dx=t.clientX-swipeStart.x, dy=t.clientY-swipeStart.y;
-  const dist=Math.hypot(dx,dy), dt=performance.now()-swipeStart.t;
-  swipeStart=null;
-  if(dist<24||dt>600) return;
+function hideSwipeHint(){ $('swipe-hint').classList.add('hidden'); }
+// Screen swipe vector -> shot intent in COURT coordinates for player idx.
+// idx0 camera looks toward -z (screen right = court +x);
+// idx1 camera looks toward +z (screen right = court -x). Swipe up is
+// always "forward/deep" for the player swiping, on both sides.
+function swipeToShot(idx,dx,dy,dist,dtMs){
+  const screenAim=clamp(dx/(innerWidth*0.45),-1.3,1.3);
+  const aimX=idx===1?-screenAim:screenAim;
+  const forward=clamp(-dy/(innerHeight*0.30),-1,1);   // up = +, down = -
+  const depth=clamp(0.62+forward*0.46,0.05,1.1);
+  const speed=dist/Math.max(60,dtMs);                  // px per ms
+  let power=clamp(0.32+speed*0.38+dist/1400,0.35,1.08);
+  if(forward<-0.2) power*=0.68;   // swipe down = soft drop shot, not a blast
+  return {aimX,power,depth};
+}
+function queueShotIntent(shot){
+  // Timing quality: swiping as the ball is about to pass you is rushed.
+  let timingQ=1;
+  if(G.phase==='rally'&&G.ball.live&&G.lastHitter!==G.myIndex){
+    const me=players[G.myIndex];
+    const d=Math.hypot(G.ball.pos.x-me.pos.x,G.ball.pos.z-me.pos.z);
+    if(d<1.1) timingQ=0.72; else if(d<1.9) timingQ=0.9;
+  }
+  shot.timingQ=timingQ; shot.at=performance.now();
+  hideSwipeHint();
+  if(G.mode==='guest'){
+    queuedShot=shot;                       // local copy for expiry/hint only
+    sendToHost({t:'shot',aimX:shot.aimX,power:shot.power,depth:shot.depth,timingQ});
+  } else queuedShot=shot;
+}
+function handleMobileGesture(dx,dy,dist,dtMs){
+  if(!inMatch()||G.paused) return;
   audio();
-  if((G.phase==='serve'||G.phase==='toss')&&G.server===G.myIndex){ doSwing(clamp(dx/140,-1,1)*(G.myIndex===1?-1:1),0.8); return; }
-  swipeAim=clamp(dx/130,-1,1);
-  const power=clamp(0.4+dist/320,0.4,1);
-  doSwing(localAim(),power);
-  setTimeout(()=>swipeAim=0,120);
+  const isTap=dist<26;
+  if(G.server===G.myIndex&&(G.phase==='serve'||G.phase==='toss')){
+    if(G.phase==='toss'){
+      // swipe (or tap) during toss = strike now, direction aims
+      const shot=isTap?{aimX:0,power:0.72,depth:0.7}
+                      :swipeToShot(G.myIndex,dx,dy,dist,dtMs);
+      queuedServe=null;
+      if(G.mode==='guest') sendToHost({t:'serveStrike',aimX:shot.aimX,power:shot.power});
+      else strikeServe(G.myIndex,shot.aimX,shot.power);
+      return;
+    }
+    // phase 'serve': swipe up/forward tosses and queues the strike
+    if(isTap){ // tap = toss only, then swipe to strike
+      if(G.mode==='guest') sendToHost({t:'toss'});
+      else startToss(G.myIndex);
+      setHint('Now swipe up to strike — direction aims');
+      return;
+    }
+    if(dy>-24){ setHint('Swipe UP to serve'); return; }
+    const shot=swipeToShot(G.myIndex,dx,dy,dist,dtMs);
+    hideSwipeHint();
+    if(G.mode==='guest'){
+      queuedServe=shot;
+      sendToHost({t:'serve',aimX:shot.aimX,power:shot.power});
+    } else {
+      queuedServe=shot;
+      startToss(G.myIndex);
+    }
+    return;
+  }
+  // Rally / return of serve: draw the shot direction
+  if(isTap) queueShotIntent({aimX:0,power:0.52,depth:0.62});  // safe block back
+  else queueShotIntent(swipeToShot(G.myIndex,dx,dy,dist,dtMs));
+}
+// Silent touch capture: vector only, nothing rendered, no scroll/pull-refresh
+let touchStart=null;
+addEventListener('touchstart',e=>{
+  if(!isTouch||!inMatch()) return;
+  if(e.target.closest&&e.target.closest('button,input,.overlay')) return;
+  const t=e.changedTouches[0];
+  touchStart={id:t.identifier,x:t.clientX,y:t.clientY,t:performance.now()};
+  e.preventDefault();
+},{passive:false});
+addEventListener('touchmove',e=>{
+  if(touchStart&&inMatch()) e.preventDefault();   // capture silently, draw nothing
+},{passive:false});
+addEventListener('touchend',e=>{
+  if(!touchStart) return;
+  for(const t of e.changedTouches){
+    if(t.identifier!==touchStart.id) continue;
+    const dx=t.clientX-touchStart.x, dy=t.clientY-touchStart.y;
+    const dist=Math.hypot(dx,dy), dtMs=performance.now()-touchStart.t;
+    touchStart=null;
+    if(dtMs>900&&dist<26) return;                // long press: ignore
+    handleMobileGesture(dx,dy,dist,dtMs);
+  }
 },{passive:true});
+addEventListener('touchcancel',()=>{ touchStart=null; },{passive:true});
 
+/* Auto-positioning (mobile): character runs to intercept; also used to
+   mirror the same flow for the AI opponent's movement. Returns a COURT
+   -coordinate movement vector for player idx. */
+function predictIntercept(idx){
+  const ss=sideSign(idx), me=players[idx];
+  const p=G.ball.pos.clone(), v=G.ball.vel.clone(), dt=1/60;
+  let bounces=G.bounces, last=null;
+  for(let i=1;i<=180;i++){
+    v.y-=GRAV*dt; v.multiplyScalar(1-0.055*dt); p.addScaledVector(v,dt);
+    if(p.y<=0.11&&v.y<0){ p.y=0.11; v.y=-v.y*0.74; v.x*=0.92; v.z*=0.92; bounces++;
+      if(bounces>=2) break; }
+    if(Math.sign(p.z)!==ss) continue;
+    if(p.y<0.35||p.y>1.85) continue;
+    if(Math.abs(p.z)>COURT.halfL+2.6||Math.abs(p.x)>8) continue;
+    const t=i*dt;
+    const cand={x:p.x,z:p.z,t};
+    last=cand;
+    const travel=Math.hypot(p.x-me.pos.x,(p.z+ss*0.8)-me.pos.z)/7.6;
+    if(travel<=t+0.12) return cand;   // reachable in time: take it
+  }
+  return last;
+}
+function autoTarget(idx){
+  const ss=sideSign(idx), me=players[idx];
+  const home={x:0,z:ss*(COURT.halfL+0.9)};
+  if(G.phase==='serve'||G.phase==='toss'){
+    if(G.server===idx) return {x:G.serveSide*1.15,z:ss*(COURT.halfL+0.55)};
+    return {x:-G.serveSide*1.7,z:ss*(COURT.halfL+0.9)};   // ready to return
+  }
+  if(G.phase==='rally'&&G.ball.live){
+    if(G.lastHitter!==idx&&G.lastHitter>=0){
+      // Ball coming to me: simulate trajectory (incl. bounce) and run to
+      // the earliest comfortable intercept the player can actually reach
+      const hit=predictIntercept(idx);
+      if(hit) return {x:clamp(hit.x,-6.9,6.9),
+        z:clamp(hit.z+ss*0.8,ss>0?1.0:-15.0,ss>0?15.0:-1.0)};
+      const land=predictLanding();
+      if(land&&Math.sign(land.z)===ss)
+        return {x:clamp(land.x,-6.9,6.9),z:clamp(land.z+ss*0.95,ss>0?1.0:-15.0,ss>0?15.0:-1.0)};
+      if(Math.sign(G.ball.pos.z)===ss||Math.abs(G.ball.pos.z)<2)
+        return {x:clamp(G.ball.pos.x,-6.9,6.9),
+                z:clamp(G.ball.pos.z+ss*0.85,ss>0?1.0:-15.0,ss>0?15.0:-1.0)};
+      return {x:clamp(G.ball.pos.x*0.7,-6,6),z:home.z};
+    }
+    // My shot is away: recover toward middle of baseline
+    return {x:clamp(me.pos.x*0.35,-3,3),z:home.z};
+  }
+  return home;
+}
+function autoMoveVector(idx){
+  const me=players[idx], target=autoTarget(idx);
+  const dx=target.x-me.pos.x, dz=target.z-me.pos.z, d=Math.hypot(dx,dz);
+  if(d<0.12) return {x:0,z:0};
+  const k=Math.min(1,d/1.5);
+  return {x:dx/d*k,z:dz/d*k};
+}
 function inputVector(){
+  if(isTouch) return autoMoveVector(G.myIndex);   // mobile: auto-run, swipe to hit
   let x=0,z=0;
   if(keys['a']||keys['arrowleft']) x-=1;
   if(keys['d']||keys['arrowright']) x+=1;
   if(keys['w']||keys['arrowup']) z-=1;    // toward net (screen up)
   if(keys['s']||keys['arrowdown']) z+=1;
-  if(Math.abs(joyVec.x)>0.12||Math.abs(joyVec.y)>0.12){ x=joyVec.x; z=joyVec.y; }
   const m=Math.hypot(x,z); if(m>1){x/=m;z/=m;}
   if(G.myIndex===1){ x=-x; z=-z; }        // guest camera flipped
   return {x,z};
+}
+/* Execute queued swipe intents when the ball reaches the player.
+   Host/solo authoritative; guest intents arrive via 'shot'/'serve'. */
+function shotWindowOpen(idx){
+  if(G.phase!=='rally'||!G.ball.live||G.lastHitter===idx||G.lastHitter<0) return false;
+  const p=players[idx], b=G.ball.pos, ss=sideSign(idx);
+  if(Math.sign(b.z)!==ss&&Math.abs(b.z)>0.7) return false;   // not on my side yet
+  const d=Math.hypot(b.x-p.pos.x,b.z-p.pos.z);
+  if(b.y<0.18||b.y>2.7) return false;
+  if(d<2.05) return true;
+  // last chance: ball passing the player toward the back fence
+  const passing=(b.z-p.pos.z)*ss>0.4&&Math.abs(G.ball.vel.z)>0.5&&
+                Math.sign(G.ball.vel.z)===ss;
+  return passing&&d<2.4;
+}
+function runQueuedShots(){
+  const now=performance.now();
+  // my serve (host/solo) + guest serve, struck at top of toss
+  if(G.phase==='toss'&&G.ball.pos.y>2.55&&G.ball.vel.y<1.6){
+    if(queuedServe&&G.server===G.myIndex&&G.mode!=='guest'){
+      const q=queuedServe; queuedServe=null;
+      strikeServe(G.myIndex,q.aimX,q.power); return;
+    }
+    if(guestServe&&G.server===1){
+      const q=guestServe; guestServe=null;
+      strikeServe(1,q.aimX,q.power); return;
+    }
+  }
+  if(G.phase!=='rally'){
+    if(G.phase==='serve'||G.phase==='countdown'){ /* keep pre-drawn intent */ }
+    else { queuedShot=null; guestShot=null; }
+    return;
+  }
+  if(queuedShot&&G.mode!=='guest'){
+    if(now-queuedShot.at>6000) queuedShot=null;
+    else if(shotWindowOpen(G.myIndex)){
+      const q=queuedShot; queuedShot=null;
+      trySwing(G.myIndex,q.aimX,q.power,{depth:q.depth,timingQ:q.timingQ});
+      return;
+    }
+  }
+  if(guestShot){
+    if(now-guestShot.at>6000) guestShot=null;
+    else if(shotWindowOpen(1)){
+      const q=guestShot; guestShot=null;
+      trySwing(1,q.aimX,q.power,{depth:q.depth,timingQ:q.timingQ});
+    }
+  }
 }
 
 /* ---------- Movement + AI ---------- */
@@ -787,36 +966,24 @@ function movePlayer(idx,vec,dt,speed=7.4){
 function aiThink(dt){
   const ai=1, p=players[ai], b=G.ball;
   G.ai.swingCd-=dt; G.ai.react-=dt;
-  let target=new THREE.Vector3(0,0,-12.3);
+  // AI mirrors the mobile swipe system: auto-run to intercept (same
+  // autoTarget), then "draws" a shot direction — aim away from the human,
+  // depth/power varied like a swipe — executed in the same contact window.
   if(G.phase==='serve'||G.phase==='toss'){
     if(G.server===ai){
-      target.set(G.serveSide*1.15,0,-(COURT.halfL+0.55));
       if(G.phase==='serve'&&G.phaseT>0.9) startToss(ai);
       else if(G.phase==='toss'&&b.pos.y>2.55&&b.vel.y<1.2)
         strikeServe(ai,rand(-0.5,0.5),rand(0.62,0.95));
-    } else {
-      target.set(-G.serveSide*1.7,0,-(COURT.halfL+0.9));
     }
   } else if(G.phase==='rally'&&b.live&&G.lastHitter===0){
-    const land=predictLanding();
-    if(land&&land.z<1){
-      // intercept: stand slightly behind landing spot
-      target.set(clamp(land.x,-6.8,6.8),0,clamp(land.z-0.9,-14.6,-1.1));
-      if(b.bounces) target.set(clamp(b.pos.x,-6.8,6.8),0,clamp(b.pos.z-0.7,-14.6,-1.1));
-    } else target.set(b.pos.x*0.5,0,-11.5);
-    // swing when ball close & on AI side
-    const d=Math.hypot(b.pos.x-p.pos.x,b.pos.z-p.pos.z);
-    if(G.ai.swingCd<=0&&d<1.85&&b.pos.z<0.4&&b.pos.y<2.5&&b.pos.y>0.25){
+    if(G.ai.swingCd<=0&&shotWindowOpen(ai)){
       G.ai.swingCd=0.7;
       const aim=clamp((players[0].pos.x>0?-1:1)*rand(0.35,0.95)+rand(-0.25,0.25),-1,1);
-      trySwing(ai,aim,rand(0.55,0.92));
+      const depth=Math.random()<0.16?rand(0.1,0.35):rand(0.55,0.98); // occasional drop shot
+      trySwing(ai,aim,rand(0.55,0.92),{depth,timingQ:rand(0.85,1)});
     }
-  } else if(G.phase==='rally'){
-    target.set(players[0].pos.x*0.35,0,-12.2); // recover to middle
   }
-  const dx=target.x-p.pos.x, dz=target.z-p.pos.z, d=Math.hypot(dx,dz);
-  const vec=d>0.15?{x:dx/d*Math.min(1,d/1.4),z:dz/d*Math.min(1,d/1.4)}:{x:0,z:0};
-  movePlayer(ai,vec,dt,6.9); // slightly slower than human top speed: beatable
+  movePlayer(ai,autoMoveVector(ai),dt,6.9); // slightly slower than human: beatable
 }
 
 /* ---------- Animation ---------- */
@@ -952,6 +1119,10 @@ function wireHostConn(){
     }
     else if(d.t==='input'){ guestInput={x:clamp(d.x,-1,1),z:clamp(d.z,-1,1)}; }
     else if(d.t==='swing'){ if(inMatch()&&!G.paused) trySwing(1,clamp(d.aimX,-1,1),clamp(d.power,0.2,1)); }
+    else if(d.t==='shot'){ if(inMatch()&&!G.paused) guestShot={aimX:clamp(d.aimX,-1.3,1.3),power:clamp(d.power,0.2,1.08),depth:clamp(d.depth==null?0.65:d.depth,0,1.1),timingQ:clamp(d.timingQ==null?1:d.timingQ,0.25,1),at:performance.now()}; }
+    else if(d.t==='serve'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='serve'){ guestServe={aimX:clamp(d.aimX,-1.3,1.3),power:clamp(d.power,0.2,1.05)}; startToss(1); } }
+    else if(d.t==='toss'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='serve') startToss(1); }
+    else if(d.t==='serveStrike'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='toss'){ guestServe=null; strikeServe(1,clamp(d.aimX,-1.3,1.3),clamp(d.power,0.2,1.05)); } }
     else if(d.t==='rematch'){ G.rematchVotes[1]=true; checkRematch(); }
     else if(d.t==='leave'){ opponentLeft(); }
   });
@@ -1095,6 +1266,10 @@ function startRelay(role,code){
       } else if(activeSend===relaySend){
         if(d.t==='input') guestInput={x:clamp(d.x,-1,1),z:clamp(d.z,-1,1)};
         else if(d.t==='swing'){ if(inMatch()&&!G.paused) trySwing(1,clamp(d.aimX,-1,1),clamp(d.power,0.2,1)); }
+    else if(d.t==='shot'){ if(inMatch()&&!G.paused) guestShot={aimX:clamp(d.aimX,-1.3,1.3),power:clamp(d.power,0.2,1.08),depth:clamp(d.depth==null?0.65:d.depth,0,1.1),timingQ:clamp(d.timingQ==null?1:d.timingQ,0.25,1),at:performance.now()}; }
+    else if(d.t==='serve'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='serve'){ guestServe={aimX:clamp(d.aimX,-1.3,1.3),power:clamp(d.power,0.2,1.05)}; startToss(1); } }
+    else if(d.t==='toss'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='serve') startToss(1); }
+    else if(d.t==='serveStrike'){ if(inMatch()&&!G.paused&&G.server===1&&G.phase==='toss'){ guestServe=null; strikeServe(1,clamp(d.aimX,-1.3,1.3),clamp(d.power,0.2,1.05)); } }
         else if(d.t==='rematch'){ G.rematchVotes[1]=true; checkRematch(); }
         else if(d.t==='leave') opponentLeft();
       }
@@ -1120,7 +1295,7 @@ function startMatch(){
   $('menu').classList.add('hidden'); $('lobby').classList.add('hidden');
   $('end').classList.add('hidden'); $('pause').classList.add('hidden');
   $('hud').classList.remove('hidden');
-  if(isTouch) $('touch').classList.remove('hidden');
+  if(isTouch){ showSwipeHint(3200); setHint('Swipe the direction you want to play the ball — your player runs to it'); }
   if(roomCode){ $('room-chip').classList.remove('hidden'); $('room-code-chip').textContent=roomCode; }
   else $('room-chip').classList.add('hidden');
   G.paused=false;
@@ -1135,7 +1310,7 @@ function startCountdown(){
 }
 function toMenu(){
   G.phase='menu'; G.mode='menu'; G.paused=false; cleanupPeer(); roomCode='';
-  $('hud').classList.add('hidden'); $('touch').classList.add('hidden');
+  $('hud').classList.add('hidden'); hideSwipeHint(); queuedShot=null; queuedServe=null; guestShot=null; guestServe=null;
   $('pause').classList.add('hidden'); $('end').classList.add('hidden');
   $('lobby').classList.add('hidden'); $('menu').classList.remove('hidden');
   $('menu-status').textContent='';
@@ -1193,9 +1368,10 @@ function frame(now){
 
   if(isHostSim()&&inMatch()){
     // local player
-    if(G.phase!=='countdown') movePlayer(G.myIndex,inputVector(),dt);
+    if(G.phase!=='countdown') movePlayer(G.myIndex,inputVector(),dt,isTouch?8.5:7.4);
     if(G.mode==='solo') aiThink(dt);
-    else movePlayer(1,guestInput,dt);
+    else movePlayer(1,guestInput,dt,8.5);
+    runQueuedShots();
     stepBall(dt);
     if(G.phase==='countdown'){
       const n=3-Math.floor(G.phaseT/0.75);
@@ -1218,7 +1394,7 @@ function frame(now){
   }
   if(G.mode==='guest'&&inMatch()){
     // local prediction for my player, host authoritative for ball/opponent
-    if(G.phase!=='countdown') movePlayer(G.myIndex,inputVector(),dt);
+    if(G.phase!=='countdown') movePlayer(G.myIndex,inputVector(),dt,isTouch?8.5:7.4);
     netTimer+=dt;
     if(netTimer>0.05){ netTimer=0; const v=inputVector(); sendToHost({t:'input',x:v.x,z:v.z}); }
     if(guestBallTarget){
@@ -1330,4 +1506,4 @@ updateHUD();
 requestAnimationFrame(frame);
 setTimeout(()=>{ const l=$('loading'); l.style.opacity='0';
   setTimeout(()=>l.remove(),550); },450);
-window.ICONIC={G,players,get peer(){return peer},get conn(){return conn}};
+window.ICONIC={G,players,swipeToShot,autoTarget,get queuedShot(){return queuedShot},get queuedServe(){return queuedServe},get peer(){return peer},get conn(){return conn}};

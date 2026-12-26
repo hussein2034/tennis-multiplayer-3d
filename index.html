@@ -32,12 +32,8 @@
   <div id="submessage"></div>
   <div id="charge-wrap" class="hidden"><div id="charge"></div></div>
   <div id="hint"></div>
-</div>
-
-<!-- Touch controls -->
-<div id="touch" class="hidden">
-  <div id="joy"><div id="joy-knob"></div></div>
-  <button id="btn-swing">SWING</button>
+  <!-- Mobile gesture hint: a moving dot only — deliberately NO swipe line/trail -->
+  <div id="swipe-hint" class="hidden" aria-hidden="true"><div id="swipe-dot"></div></div>
 </div>
 
 <!-- Menu -->
@@ -84,11 +80,12 @@
     <h3>🖥 PC</h3>
     <p><b>WASD / Arrow keys</b> — move &nbsp;·&nbsp; <b>Hold + release Space / J</b> — charge &amp; swing (or click-hold mouse)</p>
     <p>Aim with <b>A / D</b> while swinging. Serve: press swing to toss, press again at the top of the toss.</p>
-    <h3>📱 Mobile (portrait)</h3>
-    <p><b>Drag left side</b> — move &nbsp;·&nbsp; <b>Swipe right side</b> — swing, swipe direction aims, longer swipe = more power. Or hold/release the SWING button.</p>
-    <p>Serve: tap SWING to toss, tap again to strike.</p>
+    <h3>📱 Mobile (portrait) — just swipe</h3>
+    <p><b>No joystick, no buttons.</b> Your player runs to the ball automatically. When the ball is coming to you, <b>swipe in the direction you want to play it</b> — like drawing the shot. No line is drawn on screen.</p>
+    <p>Swipe <b>left / right</b> to aim cross-court or down the line · swipe <b>up</b> for a deep, powerful shot · swipe <b>down / short</b> for a soft drop shot. Faster, longer swipe = more power (too wild and it can fly out). You can swipe early — your player will strike when the ball arrives. A tap plays a safe shot back.</p>
+    <p>Serve: <b>swipe up</b> — direction aims, speed is power. Same control for both players, whichever side you're on.</p>
     <h3>🎾 Scoring</h3>
-    <p>Real tennis scoring: 15-30-40, deuce &amp; advantage, games to 6 (win by 2), best of 3 sets. Two faults = point lost. Watch the landing ring — get there early, swing as the ball reaches you.</p>
+    <p>Real tennis scoring: 15-30-40, deuce &amp; advantage, games to 6 (win by 2), best of 3 sets. Two faults = point lost. Watch the landing ring to read where the ball is going.</p>
     <button class="big primary" id="btn-how-close">Got it</button>
   </div>
 </div>

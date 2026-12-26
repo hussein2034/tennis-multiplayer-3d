@@ -165,9 +165,9 @@ def export_glb(path, draco=True):
 # ================= COURT =================
 def build_court():
     clear()
-    blue_img  = noise_image("court_blue",  (0.13,0.36,0.78), 0.30)
-    green_img = noise_image("court_green", (0.12,0.48,0.27), 0.32)
-    apron_img = noise_image("apron",       (0.14,0.44,0.25), 0.35)
+    blue_img  = noise_image("court_blue",  (0.18,0.50,0.95), 0.16)
+    green_img = noise_image("court_green", (0.16,0.64,0.36), 0.16)
+    apron_img = noise_image("apron",       (0.20,0.60,0.34), 0.18)
     blue  = tex_mat("HardCourtBlue", blue_img, 0.82, repeat=(5,10), bump=0.18)
     green = tex_mat("HardCourtGreen", green_img, 0.88, repeat=(8,13), bump=0.18)
     apron = tex_mat("Apron", apron_img, 0.95, repeat=(24,28), bump=0.2)
@@ -242,8 +242,8 @@ def build_court():
     box("CenterStrap", (0,0,0.46), (0.05,0.02,0.92), white)
 
     # backdrop fences + windscreens (no stands, no spectators)
-    fence_mat = mat("Windscreen", (0.015,0.10,0.16), 0.95)
-    fence2 = mat("Windscreen2", (0.02,0.16,0.10), 0.95)
+    fence_mat = mat("Windscreen", (0.01,0.16,0.22), 0.95)
+    fence2 = mat("Windscreen2", (0.02,0.24,0.14), 0.95)
     def fence(name, loc, dims, material):
         box(name, loc, dims, material)
         # posts
@@ -418,7 +418,7 @@ def skin(obj, armature, bone):
 
 def build_player(name, kit):
     clear()
-    skin_m  = mat("Skin", kit["skin"], 0.55)
+    skin_m  = mat("Skin", kit["skin"], 0.46)
     shirt_m = mat("Shirt", kit["shirt"], 0.82)
     short_m = mat("Shorts", kit["shorts"], 0.85)
     shoe_m  = mat("Shoes", kit["shoes"], 0.5)
@@ -436,17 +436,17 @@ def build_player(name, kit):
         return add(sphere(n, loc, scale, m, seg, rings, rot), bone)
 
     female = kit.get("skirt")
-    shoulder_w = 0.205 if female else 0.235
+    shoulder_w = 0.198 if female else 0.228
     # torso: shirt lathe (waist -> chest -> shoulders -> neck)
     torso = lathe("Torso", [
-        (0.88,0.172,0.120),(1.06,0.155,0.108),(1.20,0.170,0.118),
-        (1.34,0.195,0.128),(1.44,shoulder_w,0.125),(1.52,0.150,0.105),(1.56,0.075,0.07)], shirt_m)
+        (0.88,0.158,0.112),(1.04,0.138,0.100),(1.18,0.152,0.108),
+        (1.32,0.182,0.120),(1.43,shoulder_w,0.118),(1.51,0.142,0.100),(1.56,0.072,0.068)], shirt_m)
     add(torso, "chest")
     # chest stripe + collar
     add(torus("Stripe", (0,0,1.24), 0.172, 0.011, accent, scale=(1,0.68,1)), "spine")
     add(torus("Collar", (0,0,1.535), 0.082, 0.022, accent, scale=(1,0.85,1)), "chest")
     # pelvis / shorts / skirt
-    pelvis = lathe("Pelvis", [(0.80,0.150,0.108),(0.90,0.178,0.125),(1.00,0.172,0.12),(1.05,0.158,0.11)], short_m)
+    pelvis = lathe("Pelvis", [(0.82,0.140,0.102),(0.91,0.165,0.118),(1.00,0.160,0.113),(1.05,0.148,0.104)], short_m)
     add(pelvis, "hips")
     if female:
         bpy.ops.mesh.primitive_cone_add(vertices=26, radius1=0.30, radius2=0.175, depth=0.30,
@@ -457,11 +457,11 @@ def build_player(name, kit):
         add(torus("SkirtHem", (0,0,0.735), 0.298, 0.014, accent, scale=(1,0.82,1)), "hips")
     # neck + head
     cap("Neck", (0,0,1.48), (0,0,1.64), 0.052, 0.048, skin_m, "neck")
-    sph("Head", (0,0.005,1.735), (0.105,0.112,0.128), skin_m, "head", 26, 18)
-    sph("Jaw", (0,0.035,1.645), (0.082,0.085,0.075), skin_m, "head", 20, 14)
+    sph("Head", (0,0.005,1.74), (0.098,0.106,0.122), skin_m, "head", 26, 18)
+    sph("Jaw", (0,0.030,1.655), (0.074,0.078,0.068), skin_m, "head", 20, 14)
     sph("Nose", (0,0.118,1.715), (0.020,0.026,0.030), skin_m, "head", 12, 8)
     for s in (-1,1):
-        sph("Ear", (s*0.103,0,1.73), (0.018,0.030,0.038), skin_m, "head", 10, 8)
+        sph("Ear", (s*0.096,0,1.735), (0.014,0.024,0.032), skin_m, "head", 10, 8)
         sph("Eye", (s*0.040,0.104,1.755), (0.0135,0.008,0.016), dark, "head", 10, 8)
         brow = box("Brow", (s*0.042,0.108,1.795), (0.042,0.010,0.011), hair_m, rot=(0,0,s*D(-8)))
         add(brow, "head")
@@ -469,13 +469,13 @@ def build_player(name, kit):
     add(mouth, "head")
     # hair
     if kit.get("cap"):
-        sph("HairBack", (0,-0.028,1.775), (0.110,0.112,0.115), hair_m, "head", 22, 16)
-        sph("Cap", (0,-0.008,1.815), (0.117,0.120,0.088), accent, "head", 22, 14)
-        brim = sphere("CapBrim", (0,0.155,1.795), (0.105,0.115,0.014), accent, 20, 10)
+        sph("HairBack", (0,-0.026,1.78), (0.102,0.104,0.108), hair_m, "head", 22, 16)
+        sph("Cap", (0,-0.006,1.82), (0.108,0.110,0.080), accent, "head", 22, 14)
+        brim = sphere("CapBrim", (0,0.126,1.80), (0.082,0.074,0.010), accent, 20, 10)
         add(brim, "head")
         sph("CapButton", (0,-0.008,1.90), (0.022,0.022,0.014), shirt_m, "head", 10, 8)
     else:
-        sph("Hair", (0,-0.030,1.765), (0.113,0.115,0.125), hair_m, "head", 24, 16)
+        sph("Hair", (0,-0.028,1.77), (0.105,0.107,0.118), hair_m, "head", 24, 16)
         # ponytail: tapered chain down the back
         cap("Ponytail1", (0,-0.105,1.80), (0,-0.165,1.58), 0.045, 0.038, hair_m, "head")
         cap("Ponytail2", (0,-0.165,1.58), (0,-0.185,1.34), 0.038, 0.020, hair_m, "chest")
@@ -486,44 +486,44 @@ def build_player(name, kit):
     for side, s in (("L",-1),("R",1)):
         sh, el, wr = JOINT[f"upper_arm.{side}"], JOINT[f"forearm.{side}"], JOINT[f"hand.{side}"]
         mid_up = Vector(sh).lerp(Vector(el), 0.42)
-        cap(f"Sleeve.{side}", sh, tuple(mid_up), 0.070, 0.062, shirt_m, f"upper_arm.{side}")
-        cap(f"UpperArm.{side}", tuple(mid_up), el, 0.058, 0.048, skin_m, f"upper_arm.{side}")
-        cap(f"Forearm.{side}", el, wr, 0.047, 0.038, skin_m, f"forearm.{side}")
+        cap(f"Sleeve.{side}", sh, tuple(mid_up), 0.066, 0.058, shirt_m, f"upper_arm.{side}")
+        cap(f"UpperArm.{side}", tuple(mid_up), el, 0.062, 0.050, skin_m, f"upper_arm.{side}")
+        cap(f"Forearm.{side}", el, wr, 0.052, 0.040, skin_m, f"forearm.{side}")
         band_p = Vector(el).lerp(Vector(wr), 0.78)
         cap(f"Wristband.{side}", tuple(Vector(el).lerp(Vector(wr),0.68)),
             tuple(Vector(el).lerp(Vector(wr),0.88)), 0.046, 0.044, accent, f"forearm.{side}")
-        sph(f"Hand.{side}", JOINT[f"hand.{side}_end"], (0.038,0.045,0.062), skin_m, f"hand.{side}", 14, 10)
+        sph(f"Hand.{side}", JOINT[f"hand.{side}_end"], (0.034,0.040,0.056), skin_m, f"hand.{side}", 14, 10)
     # legs
     for side, s in (("L",-1),("R",1)):
         hip, knee, ank = JOINT[f"thigh.{side}"], JOINT[f"shin.{side}"], JOINT[f"foot.{side}"]
         shorts_end = Vector(hip).lerp(Vector(knee), 0.52 if not female else 0.30)
         cap(f"ShortLeg.{side}", (hip[0],hip[1],hip[2]+0.06), tuple(shorts_end),
-            0.098, 0.088, short_m, f"thigh.{side}")
-        cap(f"Thigh.{side}", tuple(shorts_end), knee, 0.072, 0.056, skin_m, f"thigh.{side}")
-        cap(f"Shin.{side}", knee, ank, 0.052, 0.036, skin_m, f"shin.{side}")
+            0.090, 0.080, short_m, f"thigh.{side}")
+        cap(f"Thigh.{side}", tuple(shorts_end), knee, 0.078, 0.058, skin_m, f"thigh.{side}")
+        cap(f"Shin.{side}", knee, ank, 0.058, 0.038, skin_m, f"shin.{side}")
         cap(f"Sock.{side}", tuple(Vector(knee).lerp(Vector(ank),0.72)),
             tuple(Vector(knee).lerp(Vector(ank),0.97)), 0.042, 0.040, white, f"shin.{side}")
         # shoe: rounded body + toe + sole + accent stripe
-        shoe = box(f"Shoe.{side}", (ank[0], 0.035, 0.052), (0.098,0.265,0.088), shoe_m, bevel=0.035)
+        shoe = box(f"Shoe.{side}", (ank[0], 0.028, 0.045), (0.088,0.250,0.072), shoe_m, bevel=0.030)
         add(shoe, f"foot.{side}")
-        sph(f"ShoeToe.{side}", (ank[0],0.160,0.042), (0.048,0.048,0.038), shoe_m, f"foot.{side}", 14, 10)
-        sole = box(f"Sole.{side}", (ank[0],0.04,0.016), (0.106,0.29,0.030), white, bevel=0.012)
+        sph(f"ShoeToe.{side}", (ank[0],0.148,0.036), (0.042,0.042,0.032), shoe_m, f"foot.{side}", 14, 10)
+        sole = box(f"Sole.{side}", (ank[0],0.032,0.013), (0.094,0.268,0.024), white, bevel=0.010)
         add(sole, f"foot.{side}")
-        stripe = box(f"ShoeStripe.{side}", (ank[0]+s*0.053,0.03,0.062), (0.008,0.20,0.035), accent)
+        stripe = box(f"ShoeStripe.{side}", (ank[0]+s*0.047,0.025,0.055), (0.008,0.18,0.030), accent)
         add(stripe, f"foot.{side}")
     # racket in right hand, head up-forward in rest pose
     hand = Vector(JOINT["hand.R_end"])
-    grip_top = hand + Vector((0.015,0.055,0.30))
+    grip_top = hand + Vector((0.015,0.16,0.26))
     cap("RacketHandle", tuple(hand-Vector((0.005,0.02,0.10))), tuple(grip_top),
         0.020, 0.018, dark, "hand.R")
-    cap("RacketGrip", tuple(hand-Vector((0.005,0.02,0.09))),
-        tuple(hand+Vector((0.008,0.03,0.16))), 0.024, 0.023, accent, "hand.R")
-    rim_c = grip_top + Vector((0.01,0.035,0.335))
+    cap("RacketGrip", tuple(hand-Vector((0.005,0.05,0.08))),
+        tuple(hand+Vector((0.008,0.10,0.15))), 0.024, 0.023, accent, "hand.R")
+    rim_c = grip_top + Vector((0.01,0.14,0.205))
     for s in (-1,1):
-        cap("RacketThroat", tuple(grip_top), tuple(rim_c+Vector((s*0.115,0,-0.235))),
+        cap("RacketThroat", tuple(grip_top), tuple(rim_c+Vector((s*0.10,-0.055,-0.175))),
             0.011, 0.011, dark, "hand.R")
     rim_m = mat("RacketFrame", kit["racket"], 0.32, 0.55)
-    rim = torus("RacketRim", tuple(rim_c), 0.185, 0.0145, rim_m, rot=(D(90),0,0), scale=(0.88,1.30,1))
+    rim = torus("RacketRim", tuple(rim_c), 0.185, 0.0145, rim_m, rot=(D(52),0,0), scale=(0.88,1.30,1))
     add(rim, "hand.R")
     # strings: alpha grid disc
     s_img = bpy.data.images.new("strings", 128, 128, alpha=True)
@@ -540,7 +540,7 @@ def build_player(name, kit):
     s_mat.node_tree.links.new(t.outputs["Alpha"], b.inputs["Alpha"])
     s_mat.surface_render_method = 'DITHERED'
     bpy.ops.mesh.primitive_circle_add(vertices=30, radius=0.180, fill_type='NGON',
-                                      location=tuple(rim_c), rotation=(D(90),0,0))
+                                      location=tuple(rim_c), rotation=(D(52),0,0))
     strings = bpy.context.object; strings.name = "RacketStrings"
     strings.scale = (0.88, 1.30, 1)
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
@@ -591,17 +591,21 @@ def make_animations(arm):
             for kp in fc.keyframe_points:
                 kp.interpolation = 'BEZIER'; kp.handle_left_type = kp.handle_right_type = 'AUTO_CLAMPED'
         return act
-    ready = {"upper_arm.R":(36,0,-14), "forearm.R":(30,0,0),
-             "upper_arm.L":(34,0,16), "forearm.L":(40,0,0),
-             "thigh.R":(16,0,-6), "shin.R":(-24,0,0), "foot.R":(10,0,0),
-             "thigh.L":(16,0,6), "shin.L":(-24,0,0), "foot.L":(10,0,0),
-             "chest":(-8,0,0), "head":(6,0,0)}
+    ready = {"upper_arm.R":(14,0,18), "forearm.R":(40,0,0),
+             "upper_arm.L":(14,0,-18), "forearm.L":(46,0,0),
+             "thigh.R":(24,0,-8), "shin.R":(-36,0,0), "foot.R":(14,0,0),
+             "thigh.L":(24,0,8), "shin.L":(-36,0,0), "foot.L":(14,0,0),
+             "chest":(-13,0,0), "head":(9,0,0)}
     action("Ready", {1: ready,
-                     15: {**ready, "thigh.R":(22,0,-7),"shin.R":(-32,0,0),
-                          "thigh.L":(22,0,7),"shin.L":(-32,0,0),
-                          "upper_arm.R":(44,0,-14),"upper_arm.L":(40,0,16)},
-                     30: ready},
-           hips_loc={1:(0,0,-0.045), 15:(0,0,-0.085), 30:(0,0,-0.045)})
+                     8: {**ready, "thigh.R":(15,0,-9),"shin.R":(-22,0,0),
+                          "thigh.L":(15,0,9),"shin.L":(-22,0,0),
+                          "upper_arm.R":(26,0,16),"upper_arm.L":(26,0,-16)},
+                     16: ready,
+                     24: {**ready, "thigh.R":(15,0,-9),"shin.R":(-22,0,0),
+                          "thigh.L":(15,0,9),"shin.L":(-22,0,0)},
+                     32: ready},
+           hips_loc={1:(0,0,-0.075), 8:(0,0,-0.028), 16:(0,0,-0.075),
+                     24:(0,0,-0.028), 32:(0,0,-0.075)})
     idle1 = {**ready, "upper_arm.R":(18,0,-9), "forearm.R":(26,0,0),
              "upper_arm.L":(16,0,11), "forearm.L":(28,0,0),
              "thigh.R":(7,0,-4), "shin.R":(-11,0,0),
@@ -615,10 +619,10 @@ def make_animations(arm):
     def run_pose(ph):
         s = math.sin(ph); c = math.cos(ph)
         return {"hips":(-7, s*10, 0), "spine":(-8,-s*8,0), "chest":(-11,-s*12,0), "head":(13,0,0),
-                "thigh.R":(54*s+4,0,-3), "shin.R":(-(max(0,-c)*82+16),0,0), "foot.R":(-s*20+8,0,0),
-                "thigh.L":(-54*s+4,0,3), "shin.L":(-(max(0,c)*82+16),0,0), "foot.L":(s*20+8,0,0),
-                "upper_arm.R":(-40*s+20,0,-13), "forearm.R":(62+14*s,0,0),
-                "upper_arm.L":(40*s+20,0,15), "forearm.L":(62-14*s,0,0)}
+                "thigh.R":(48*s+6,0,-3), "shin.R":(-(max(0,-c)*92+14),0,0), "foot.R":(-s*22+8,0,0),
+                "thigh.L":(-48*s+6,0,3), "shin.L":(-(max(0,c)*92+14),0,0), "foot.L":(s*22+8,0,0),
+                "upper_arm.R":(-26*s+26,0,-12), "forearm.R":(58+10*s,0,0),
+                "upper_arm.L":(44*s+20,0,15), "forearm.L":(66-16*s,0,0)}
     action("Run", {1+i*4: run_pose(i*math.pi/2) for i in range(5)},
            hips_loc={1+i*4: (0,0,-0.03+0.045*abs(math.sin(i*math.pi/2))) for i in range(5)})
     action("Forehand", {
@@ -679,12 +683,12 @@ def make_animations(arm):
            hips_loc={1:(0,0,-0.04), 8:(0,0,0.10), 16:(0,0,-0.05), 24:(0,0,0.10), 34:(0,0,-0.04)})
 
 KITS = {
-    "player_male":   dict(skin=(0.30,0.16,0.07), shirt=(0.72,0.92,0.18), shorts=(0.02,0.06,0.14),
+    "player_male":   dict(skin=(0.30,0.16,0.07), shirt=(0.24,0.60,0.04), shorts=(0.02,0.06,0.14),
                           shoes=(0.95,0.95,0.95), hair=(0.015,0.012,0.01), accent=(0.02,0.06,0.14),
-                          racket=(0.72,0.92,0.18), cap=True),
-    "player_female": dict(skin=(0.88,0.62,0.44), shirt=(0.95,0.30,0.48), shorts=(0.96,0.96,0.96),
+                          racket=(0.24,0.60,0.04), cap=True),
+    "player_female": dict(skin=(0.88,0.62,0.44), shirt=(0.82,0.16,0.33), shorts=(0.96,0.96,0.96),
                           shoes=(1.0,0.80,0.30), hair=(0.10,0.05,0.02), accent=(0.96,0.96,0.96),
-                          racket=(0.95,0.30,0.48), skirt=True, ponytail=True),
+                          racket=(0.82,0.16,0.33), skirt=True, ponytail=True),
 }
 
 def preview():

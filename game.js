@@ -1470,6 +1470,7 @@ function startRelay(role,code){
     scheduleRelayRetry(role,code);
   };
   ws.onerror=()=>{ try{ws.close();}catch(e){} };
+  setTimeout(()=>{ if(!joinOk&&relayWs===ws){ try{ws.close();}catch(e){} } },9000);
   if(!devRelay){
     const hb=setInterval(()=>{ if(ws.readyState!==1){ clearInterval(hb); return; }
       sendRaw({topic:'phoenix',event:'heartbeat',payload:{},ref:String(++ref)}); },25000);
@@ -1516,7 +1517,7 @@ function startPeerHost(code){
     if(err&&err.type==='unavailable-id'&&!joined&&performance.now()-roomCreatedAt<4000){
       createRoom(); return;   // code collision before anyone could join: new code
     }
-    if(!joined) $('lobby-status').textContent='Waiting for opponent to join… (room is live)';
+    if(!joined) $('lobby-status').textContent=relayReady?'Waiting for opponent to join… (room is live)':'Opening room… retrying connection';
   });
   peer.on('disconnected',()=>{ try{peer.reconnect();}catch(e){} });
 }

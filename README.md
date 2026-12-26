@@ -6,6 +6,8 @@ phone-vs-PC in real time — or rally solo against the AI.
 ![Menu](docs/menu-desktop.png)
 ![Match — desktop](docs/match-desktop.png)
 ![Match — mobile portrait](docs/match-mobile.png)
+![Blender court](docs/blender-court-preview.png)
+![Rig poses](docs/blender-poses-sheet.png)
 
 **▶ Live: https://iconic-tennis.vercel.app**
 
@@ -33,14 +35,18 @@ tiebreak at 6–6, best of 3 sets, two faults loses the point.
 
 ## Tech / architecture
 
-- **Three.js** (bundled in `vendor/`) — procedural stadium, hard court, net, crowd,
-  floodlights, umpire chair; dressed player characters (kit, cap/ponytail, racket with
-  strings) animated procedurally: run cycle, forehand/backhand/serve swings, toss, celebrate.
+- **Blender-modelled assets** (`blender/build_assets.py`, exported GLB in `assets/`) —
+  hard court with textured acrylic surface, sagging net, windscreens, ad boards, umpire
+  chair, benches, floodlights, trees and skyline — **no spectators**. Felt-seamed ball.
+  Two rigged players (armature + skinning; lime/navy kit + cap, pink/white kit + skirt +
+  ponytail, strung rackets) with keyframed clips: Ready, Idle, Run, Forehand, Backhand,
+  Serve, Celebrate — blended in Three.js via AnimationMixer, synced to gameplay state.
+  Procedural Three.js court/players remain as fallback if a GLB fails to load.
 - **Host-authoritative simulation** — ball physics, scoring, out/net/fault detection run on
   the host; state syncs at 20 Hz with guest-side interpolation + local movement prediction.
 - **Transport** — PeerJS WebRTC data channel keyed by room code, with automatic fallback to
   Supabase Realtime broadcast if P2P is blocked by NAT/firewall. No game server to run.
-- **Audio** — fully synthesized WebAudio: racket hit, bounce, net, crowd, UI.
+- **Audio** — fully synthesized WebAudio: racket hit, bounce, net, UI.
 - Vanilla JS, no build step. Static hosting anywhere.
 
 ## Run locally

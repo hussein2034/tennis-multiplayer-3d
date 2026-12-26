@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 /* ============ ICONIC TENNIS — 3D multiplayer ============ */
 const $ = id => document.getElementById(id);
@@ -29,11 +32,13 @@ const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 300);
 const hemi = new THREE.HemisphereLight(0xcfe6ff, 0x3a6b46, 0.95); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff2d8, 2.4);
 sun.position.set(18, 30, 12); sun.castShadow = true;
-sun.shadow.mapSize.set(2048,2048);
+sun.shadow.mapSize.set(isTouch?1024:2048,isTouch?1024:2048);
 sun.shadow.camera.left=-20; sun.shadow.camera.right=20; sun.shadow.camera.top=24; sun.shadow.camera.bottom=-24;
 sun.shadow.camera.far=80; sun.shadow.bias=-0.0004;
 scene.add(sun);
 const fill = new THREE.DirectionalLight(0xbcd8ff, 0.5); fill.position.set(-14,18,-16); scene.add(fill);
+try{ const pmrem=new THREE.PMREMGenerator(renderer);
+  scene.environment=pmrem.fromScene(new RoomEnvironment(),0.04).texture; }catch(e){}
 
 function canvasTex(w,h,draw){
   const c=document.createElement('canvas'); c.width=w; c.height=h;
@@ -104,25 +109,7 @@ function buildCourt(){
     new THREE.MeshStandardMaterial({map:boardTex('ICONIC TENNIS','#0a2a4a','#d7f651'),roughness:0.7}));
     m.position.set(x,0.53,17.5); m.rotation.y=Math.PI; g.add(m); });
 
-  // Stands with crowd
-  const crowdTex = canvasTex(512,256,(x,w,h)=>{ x.fillStyle='#24425f';x.fillRect(0,0,w,h);
-    const cols=['#c9a186','#a87c5c','#6e4a2f','#d8dde2','#8fa3b8','#b8576e','#5d7fa8','#c9b458','#7a6a9a','#5d8a6e','#e8e2d4'];
-    for(let r=0;r<13;r++) for(let i=0;i<64;i++){ x.fillStyle=cols[(Math.random()*cols.length)|0];
-      x.beginPath(); x.arc(6+i*8+rand(-2,2), 12+r*19+rand(-2,2), 3.4, 0, 7); x.fill(); } });
-  crowdTex.wrapS=THREE.RepeatWrapping; crowdTex.repeat.set(1.6,1);
-  function stand(w,x,z,ry){
-    const grp=new THREE.Group();
-    for(let i=0;i<4;i++){
-      const tier=new THREE.Mesh(new THREE.BoxGeometry(w,1.5,2.4),
-        new THREE.MeshStandardMaterial({map:crowdTex,roughness:1}));
-      tier.position.set(0,1.2+i*1.45,-i*2.2); grp.add(tier);
-    }
-    const roof=new THREE.Mesh(new THREE.BoxGeometry(w+2,0.25,11),mat(0x16324f,0.6));
-    roof.position.set(0,8.6,-3.4); roof.rotation.x=0.16; grp.add(roof);
-    grp.position.set(x,0,z); grp.rotation.y=ry; g.add(grp);
-  }
-  stand(34,0,-26,0); stand(34,0,27.5,Math.PI);
-  stand(44,-20,0,Math.PI/2); stand(44,20,0,-Math.PI/2);
+  // No stands / no spectators — open court
 
   // Floodlights
   [[-14,-19],[14,-19],[-14,19],[14,19]].forEach(([x,z])=>{
@@ -160,7 +147,7 @@ function buildCourt(){
   }
   scene.add(g);
 }
-buildCourt();
+/* court GLB loaded below; buildCourt() is the no-spectator fallback */
 
 /* ---------- Player character (procedural, dressed kit + racket) ---------- */
 function buildPlayer(kit){
@@ -277,11 +264,12 @@ const players=[buildPlayer(KITS[0]), buildPlayer(KITS[1])];
 players[0].pos.set(0,0,12.6); players[1].pos.set(0,0,-12.6);
 
 /* ---------- Ball + trail + landing ring ---------- */
-const ballMesh=new THREE.Mesh(new THREE.SphereGeometry(0.11,20,16),
+const ballMesh=new THREE.Group(); scene.add(ballMesh);
+const ballFallback=new THREE.Mesh(new THREE.SphereGeometry(0.11,20,16),
   mat(0xd7f651,0.55,{emissive:0x445500,emissiveIntensity:0.35}));
-ballMesh.castShadow=true; scene.add(ballMesh);
+ballFallback.castShadow=true; ballMesh.add(ballFallback);
 const seam=new THREE.Mesh(new THREE.TorusGeometry(0.11,0.012,6,28),mat(0xffffff,0.6));
-ballMesh.add(seam);
+ballFallback.add(seam);
 const ballShadow=new THREE.Mesh(new THREE.CircleGeometry(0.13,18),
   new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:0.35,depthWrite:false}));
 ballShadow.rotation.x=-Math.PI/2; ballShadow.position.y=0.015; scene.add(ballShadow);
@@ -295,6 +283,66 @@ trail.frustumCulled=false; scene.add(trail);
 const ring=new THREE.Mesh(new THREE.RingGeometry(0.34,0.46,32),
   new THREE.MeshBasicMaterial({color:0xffd76b,transparent:true,opacity:0.95,side:THREE.DoubleSide,depthWrite:false}));
 ring.rotation.x=-Math.PI/2; ring.position.y=0.02; ring.visible=false; scene.add(ring);
+
+/* ---------- Blender GLB assets (court / ball / rigged players) ---------- */
+const gltfLoader=new GLTFLoader();
+try{ const draco=new DRACOLoader();
+  draco.setDecoderPath('vendor/draco/');
+  gltfLoader.setDRACOLoader(draco); }catch(e){}
+function prepModel(root,{cast=true,receive=false}={}){
+  root.traverse(o=>{ if(o.isMesh){ o.castShadow=cast; o.receiveShadow=receive;
+    if(o.material){ o.material.envMapIntensity=0.45; } } });
+  return root;
+}
+function playAction(p,name,{once=false,dur=null,fade=0.14}={}){
+  if(!p.actions||!p.actions[name]) return;
+  if(p.currentAction===name&&!once) return;
+  const next=p.actions[name];
+  next.reset(); next.enabled=true;
+  next.setLoop(once?THREE.LoopOnce:THREE.LoopRepeat, once?1:Infinity);
+  next.clampWhenFinished=once;
+  const clipDur=next.getClip().duration;
+  next.timeScale=dur?clipDur/dur:1;
+  if(p.activeAction&&p.activeAction!==next) next.crossFadeFrom(p.activeAction,fade,false);
+  next.play(); p.activeAction=next; p.currentAction=name;
+}
+let assetsReady=false;
+async function loadBlenderAssets(){
+  const load=u=>new Promise((res,rej)=>gltfLoader.load(u,res,undefined,rej));
+  try{
+    const court=await load('assets/court.glb');
+    const cm=prepModel(court.scene,{cast:false,receive:true});
+    cm.traverse(o=>{ if(o.isMesh&&/Net|Post|Tape|Chair|Bench|Flood|CenterStrap|KitBag/.test(o.name)) o.castShadow=true; });
+    scene.add(cm);
+  }catch(e){ console.warn('court GLB failed, fallback court',e); buildCourt(); }
+  try{
+    const ball=await load('assets/ball.glb');
+    ballMesh.remove(ballFallback);
+    const bm=prepModel(ball.scene);
+    bm.traverse(o=>{ if(o.isMesh&&o.material&&o.material.emissive){ o.material.emissive=new THREE.Color(0x3a4d00); o.material.emissiveIntensity=0.55; } });
+    ballMesh.add(bm);
+  }catch(e){ console.warn('ball GLB failed',e); }
+  const files=['assets/player_male.glb','assets/player_female.glb'];
+  for(let i=0;i<2;i++){
+    try{
+      const gltf=await load(files[i]);
+      const model=prepModel(gltf.scene);
+      model.rotation.y=Math.PI; // Blender +Y facing -> Three +Z facing
+      players[i].body.visible=false;
+      players[i].root.add(model);
+      players[i].model=model;
+      players[i].mixer=new THREE.AnimationMixer(model);
+      players[i].actions={};
+      gltf.animations.forEach(clip=>{
+        players[i].actions[clip.name]=players[i].mixer.clipAction(clip);
+      });
+      playAction(players[i],'Ready',{fade:0});
+    }catch(e){ console.warn('player GLB failed',files[i],e); }
+  }
+  assetsReady=true;
+}
+loadBlenderAssets();
+
 
 /* ---------- Particles ---------- */
 const particles=[];
@@ -348,7 +396,7 @@ const SFX={
   fault(){ tone(220,0.22,'square',0.08,180); },
   point(win){ if(win){ [523,659,784].forEach((f,i)=>tone(f,0.22,'triangle',0.22,null,i*0.1)); }
               else tone(330,0.35,'triangle',0.16,220); },
-  crowd(big=false){ noise(big?2.2:1.1,big?0.34:0.18,900,0,0.35); noise(big?2:1,0.12,1500,0.15,0.4); },
+  
   click(){ tone(760,0.06,'triangle',0.14,520); },
   count(final){ tone(final?990:620,final?0.4:0.16,'sine',0.25); },
   toss(){ noise(0.12,0.06,2400); },
@@ -425,13 +473,13 @@ function winGame(winner,reason){
   G.games[winner]++; G.points=[0,0];
   G.server=other(G.server);
   const g=G.games[winner],o=G.games[other(winner)];
-  if(g===6&&o===6){ G.tiebreak=true; showMessage('TIEBREAK','First to 7, win by 2',2200); SFX.crowd(); }
+  if(g===6&&o===6){ G.tiebreak=true; showMessage('TIEBREAK','First to 7, win by 2',2200);  }
   else if(g>=6&&g-o>=2){ winSet(winner); return; }
   else {
     const mine=winner===G.myIndex;
     showMessage(mine?'GAME — YOU!':'GAME — '+G.names[winner].toUpperCase(),
       reason+'  ·  Games '+G.games[0]+'–'+G.games[1],2100);
-    SFX.point(mine); SFX.crowd();
+    SFX.point(mine); 
     if(mine) players[winner].celebrateT=0;
   }
   G.phase='pointEnd'; G.phaseT=0; updateHUD(); sendState(true);
@@ -443,7 +491,7 @@ function winSet(winner){
   const mine=winner===G.myIndex;
   showMessage(mine?'SET — YOU! 🎾':'SET — '+G.names[winner].toUpperCase(),
     'Sets '+G.sets[0]+'–'+G.sets[1]+' · first to 2 sets',2600);
-  SFX.point(mine); SFX.crowd(true);
+  SFX.point(mine); SFX.point(true);
   players[winner].celebrateT=0;
   G.phase='pointEnd'; G.phaseT=0; updateHUD(); sendState(true);
 }
@@ -456,7 +504,7 @@ function winMatch(winner){
   $('end-status').textContent='';
   $('btn-rematch').disabled=false;
   setTimeout(()=>{ $('end').classList.remove('hidden'); },900);
-  SFX.crowd(true); if(mine){ SFX.point(true);
+  SFX.point(true); if(mine){ SFX.point(true);
     for(let i=0;i<5;i++) setTimeout(()=>burst(
       new THREE.Vector3(rand(-4,4),rand(2.5,4.5),sideSign(G.myIndex)*rand(6,11)),
       [0xd7f651,0xff5d8f,0x5db9ff,0xffd76b][i%4],26,4.2,1.1,-4),i*220);
@@ -469,7 +517,7 @@ function endPointUI(winner,reason,iWon){
     'Double fault':'Double fault', 'Too good':'Too good!' };
   showMessage(titles[reason]||reason,
     (iWon?'Point to you':'Point to '+G.names[winner])+'  ·  '+pointLabel(0)+'–'+pointLabel(1),1550);
-  SFX.point(iWon); if(reason==='Ace!'||reason==='Winner!') SFX.crowd();
+  SFX.point(iWon);
 }
 
 /* ---------- Point setup ---------- */
@@ -1003,6 +1051,32 @@ function animatePlayer(p,idx,t,dt){
   while(fd>Math.PI)fd-=Math.PI*2; while(fd<-Math.PI)fd+=Math.PI*2;
   p.face+=fd*Math.min(1,dt*10);
   p.root.rotation.y=p.face;
+  if(p.mixer){
+    // Blender rig: state-driven clips with crossfades
+    let oneShot=false;
+    if(p.celebrateT>=0){ p.celebrateT+=dt;
+      if(p.currentAction!=='Celebrate') playAction(p,'Celebrate',{once:true,dur:1.5});
+      if(p.celebrateT>1.6) p.celebrateT=-1; oneShot=true; }
+    else if(p.swingT>=0){ p.swingT+=dt;
+      const dur=p.swingKind==='serve'?0.62:0.52;
+      if(p.swingT<dt*1.5){
+        if(p.swingKind==='serve'){ if(p.currentAction!=='Serve') playAction(p,'Serve',{once:true,dur:0.95}); }
+        else playAction(p,p.swingKind==='back'?'Backhand':'Forehand',{once:true,dur:0.58});
+      }
+      if(p.swingT>=dur){ p.swingT=-1; p.tossT=-1; }
+      oneShot=true; }
+    else if(p.tossT>=0){ p.tossT+=dt;
+      if(p.currentAction!=='Serve') playAction(p,'Serve',{once:true,dur:1.25});
+      if(p.tossT>1.7) p.tossT=-1; oneShot=true; }
+    if(!oneShot){
+      if(p.speedVis>1.5){ playAction(p,'Run',{fade:0.18});
+        if(p.actions.Run) p.actions.Run.timeScale=clamp(p.speedVis/5.2,0.75,1.65); }
+      else if(G.phase==='menu') playAction(p,'Idle',{fade:0.25});
+      else playAction(p,'Ready',{fade:0.22});
+    }
+    p.mixer.update(dt);
+    return;
+  }
 
   const run=clamp(p.speedVis/7.4,0,1);
   p.runPhase+=dt*(4+run*9);
@@ -1210,7 +1284,7 @@ function applyState(s){
       $('end-title').textContent=mine?'🏆 You win the match!':G.names[G.matchWinner]+' wins';
       $('end-score').textContent='Sets '+G.setHistory.map(x=>x.join('–')).join('  ·  ');
       setTimeout(()=>$('end').classList.remove('hidden'),900);
-      if(mine) SFX.crowd(true);
+      if(mine) SFX.point(true);
     }
     if(G.phase==='serve'||G.phase==='countdown') $('end').classList.add('hidden');
   }
@@ -1506,4 +1580,4 @@ updateHUD();
 requestAnimationFrame(frame);
 setTimeout(()=>{ const l=$('loading'); l.style.opacity='0';
   setTimeout(()=>l.remove(),550); },450);
-window.ICONIC={G,players,swipeToShot,autoTarget,get queuedShot(){return queuedShot},get queuedServe(){return queuedServe},get peer(){return peer},get conn(){return conn}};
+window.ICONIC={G,players,get assetsReady(){return assetsReady},swipeToShot,autoTarget,get queuedShot(){return queuedShot},get queuedServe(){return queuedServe},get peer(){return peer},get conn(){return conn}};
